@@ -31,7 +31,7 @@ jobs:
         run: |
           $env:MRM_DATA = "$env:RUNNER_TEMP\exe_data"
           $env:MRM_TEST_SECONDS = "40"
-          $p = Start-Process dist\MRMPeakEditor\MRMPeakEditor.exe -ArgumentList "--browser" -PassThru
+          $p = Start-Process dist\MRMReader\MRMReader.exe -ArgumentList "--browser" -PassThru
           $u = "http://127.0.0.1:48765"
           foreach ($i in 1..30) { try { $s = Invoke-RestMethod "$u/api/state"; break } catch { Start-Sleep 1 } }
           if (-not $s) { Get-Content "$env:MRM_DATA\app.log"; throw "The exe did not start" }
@@ -52,7 +52,7 @@ jobs:
         shell: pwsh
         run: |
           $env:MRM_DATA = "$env:RUNNER_TEMP\window_data"
-          $p = Start-Process dist\MRMPeakEditor\MRMPeakEditor.exe -PassThru
+          $p = Start-Process dist\MRMReader\MRMReader.exe -PassThru
           Start-Sleep 20
           $p.Refresh()
           "still running: $(-not $p.HasExited) / window handle: $($p.MainWindowHandle) / title: $($p.MainWindowTitle)"
@@ -61,6 +61,6 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: MRMPeakEditor-windows
-          path: dist/MRMPeakEditor
+          name: MRMReader-windows
+          path: dist/MRMReader
           if-no-files-found: error

@@ -42,7 +42,13 @@ def test_two_peaks_split():
     f = lambda: g(4.9, 1e4, .04) + g(5.08, 5e3, .04)
     for w, h in ((0, 1e4), (1, 5e3)):
         e, ok = errs(f, true_area(h, .04), which=w, count=2)
-        print("2本", w, e.mean(), e.std(), ok); assert ok > .98 and abs(e.mean()) < .07  # 谷で縦に区切るため、小さい方は約5%少なく出る
+        print("2本", w, e.mean(), e.std(), ok); assert ok > .98 and abs(e.mean()) < .07  # 谷で縦に区切るため、少しずれる
+
+def test_overlapped_small_peak_keeps_its_tail():
+    """重なった小さい方のピークも、裾の終わりまで積分する（途中で切らない）。左右どちらが小さくても同じ"""
+    for name, big, small, which in (("後ろが小さい", 4.9, 5.08, 1), ("前が小さい", 5.08, 4.9, 0)):
+        e, ok = errs(lambda: g(big, 1e4, .04) + g(small, 5e3, .04), true_area(5e3, .04), which=which, count=2)
+        print("重なり", name, e.mean(), e.std(), ok); assert ok > .98 and abs(e.mean()) < .02 and np.mean(abs(e) < .05) > .95
 
 def test_drifting_baseline():
     e, ok = errs(lambda: g(5, 1e4, .05) + 2000 * (T - 4), true_area(1e4, .05))

@@ -192,6 +192,15 @@ def detect(t, y, p, lo, hi, min_sn=None):
         while m < len(joined) and joined[m]:
             m += 1
         line = _line(t, raw[k][2], raw[m][4])
+        if m > k:
+            # 重なったピークは、外側の端を共通のベースラインで決め直す（仮の線では、裾の途中で終わりと判断してしまう）
+            left, right = valleys[k - 1] if k else i0, valleys[m] if m < len(valleys) else i1
+            for j, step, end, side in ((k, -1, left, 1), (m, 1, right, 3)):
+                i = c = raw[j][0]
+                stop = max(p["edge_fraction"] * (ys[c] - line[c]), 2.0 * ns)
+                while i != end and ys[i] - line[i] > stop:
+                    i += step
+                raw[j][side] = i
         for j in range(k, m + 1):
             c, s, _, e, _, wl, wr = raw[j]
             if e - s < 2 or (ys[c] - line[c]) / noise < min_sn:
@@ -428,6 +437,20 @@ def redetect(t, y, p, lo, hi, min_sn=None, near=None):
             pick = take_shoulder(w["rt"], f[1], near, lo, hi)
             out[-1] = split_peak(t, y, p, w, *f, "shoulder" if pick else "main")
     return out
+
+
+def pick_at(t, y, p, rt, near):
+    """人が指した時間 rt の近くのピークを1本返す。肩も候補に入れ、頂点がいちばん近いものを選ぶ。なければ None"""
+    best = None
+    for q in detect(t, y, p, t[0], t[-1], min_sn=min(2.0, p["min_sn"])):
+        f = find_shoulder(t, y, q)
+        for top, name in [(q["rt"], "main")] + ([(f[1], "shoulder")] if f else []):
+            if abs(top - rt) <= near and (best is None or abs(top - rt) < best[0]):
+                best = abs(top - rt), q, f, name
+    if not best:
+        return None
+    _, q, f, name = best
+    return split_peak(t, y, p, q, *f, name) if f else q
 
 
 def integrate_exact(t, y, p, lo, hi):

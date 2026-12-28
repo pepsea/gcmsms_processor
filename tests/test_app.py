@@ -8,7 +8,7 @@ from app import db, main
 from app.demo import make_demo, write_mzml
 from app.mzml import read_mrm
 
-c = TestClient(main.app)
+c = TestClient(main.app, base_url="http://127.0.0.1")
 
 def wait():
     while c.get("/api/progress").json()["running"]: time.sleep(.05)
@@ -49,6 +49,9 @@ def test_flow(tmp_path):
     assert c.post("/api/edit", json=r).status_code == 200
     m = c.get("/api/molecule/4").json()
     assert len(m["files"][1]["peaks"]) == 1 and m["files"][2]["peaks"] == other      # 他のファイルは変わらない
+    # 修正した波形だけに、画面で印を付けられる
+    marks = lambda f: [x["name"] for x in c.get(f"/api/overview/{m['files'][f]['file']}").json() if x["edited"]]
+    assert marks(1) == [m["name"]] and marks(2) == [] and [x["edited"] for x in c.get("/api/state").json()["molecules"] if x["id"] == 4] == [1]
     # パラメーターを変えても、人の修正は残る
     p = c.get("/api/params").json()["values"]
     assert c.post("/api/params", json={"values": {**p, "min_sn": 6}}).status_code == 200
@@ -385,6 +388,32 @@ def test_rt_correction(tmp_path):
     assert c.post("/api/rtcorrect", json={"on": False}).status_code == 200
     wait()
     assert look() == off
+    # 1分子だけ補正する。その分子は全体をオンにしたときと同じ結果になり、他の分子は変わらない
+    n = len(rts)
+    def one(i, flag):
+        assert c.post("/api/rtcorrect", json={"on": flag, "mol": i}).status_code == 200
+        wait()
+        return look()
+    now = one(n, True)
+    assert now[-1] == on[-1] and now[:-1] == off[:-1]
+    s = c.get("/api/state").json()
+    assert not s["rt_correct"]["on"] and s["rt_correct"]["only"] == 1 and [m["id"] for m in s["molecules"] if m["rt_on"]] == [n]
+    assert c.get(f"/api/rtcheck/{n}").json()["rt_on"] and not c.get("/api/rtcheck/2").json()["rt_on"]
+    r = c.get("/api/rtmap").json()
+    assert r["shifted"] and r["molecules"][0]["rest"] == r["molecules"][0]["shift"] and np.abs(r["molecules"][-1]["rest"]).max() < .02
+    # パラメーターで全部計算し直しても、作業ファイルに保存して開いても、その分子だけのまま
+    v = c.get("/api/params").json()["values"]
+    assert c.post("/api/params", json={"values": v}).status_code == 200; wait()
+    assert look() == now
+    saved = c.get("/api/project/save").content
+    assert one(n, False) == off and c.get("/api/state").json()["rt_correct"]["only"] == 0
+    assert open_project(saved).status_code == 200 and look() == now
+    # 全体をオンにした後、1分子だけ外す
+    assert c.post("/api/rtcorrect", json={"on": True}).status_code == 200; wait()
+    every = look(); part = one(n, False)
+    assert part[-1] == off[-1] and part[:-1] == every[:-1] and every[-1] == on[-1]
+    assert c.post("/api/rtcorrect", json={"on": False}).status_code == 200; wait()
+    assert look() == off
 
 def test_bulk_edit_survives_correction(tmp_path):
     """全ファイルで別のピークに切り替えた分子は、RT補正を切り替えても、共通RTも印もそのまま"""
@@ -471,5 +500,216 @@ def test_open_rejects_wrong_files(tmp_path):
     assert everything() == before
     assert open_project(good).status_code == 200 and everything() == before
 
+def test_save_folder(tmp_path):
+    """保存先フォルダを選ぶと、作業ファイルとCSVがそこに保存され、設定は読み込み直しても残る"""
+    make_demo(tmp_path, 2, 2)
+    out = tmp_path / "結果 1"
+    (out / "sub").mkdir(parents=True); (out / ".hidden").mkdir(); (out / "a.txt").write_text("x")
+    assert upload(tmp_path).status_code == 200; wait()
+    assert c.get("/api/state").json()["save_folder"] == ""
+    assert c.post("/api/project/save", json={"name": "a"}).status_code == 400          # 保存先がまだない
+    # フォルダの一覧：フォルダだけを出す
+    r = c.get("/api/folders", params={"path": str(out)}).json()
+    assert r["path"] == str(out) and r["parent"] == str(tmp_path) and [d["name"] for d in r["folders"]] == ["sub"]
+    assert c.get("/api/folders").json()["path"] and c.get("/api/folders", params={"path": str(out / "none")}).status_code == 400
+    for bad in (str(out / "none"), str(out / "a.txt"), "relative"):
+        assert c.post("/api/savefolder", json={"path": bad}).status_code == 400
+    assert c.post("/api/savefolder", json={"path": str(out)}).status_code == 200
+    # 作業ファイル：保存でき、開ける。同じ名前は、確認なしに上書きしない
+    before = everything()
+    r = c.post("/api/project/save", json={"name": "../x:1"})
+    assert r.status_code == 200 and pathlib.Path(r.json()["path"]).parent == out
+    f = pathlib.Path(r.json()["path"]); first = f.read_bytes()
+    assert c.post("/api/project/save", json={"name": "../x:1"}).status_code == 409 and f.read_bytes() == first
+    assert c.post("/api/project/save", json={"name": "../x:1", "overwrite": True}).status_code == 200
+    assert open_project(f.read_bytes()).status_code == 200
+    now = everything(); assert now[0].pop("save_folder") == before[0].pop("save_folder") == str(out) and now == before
+    # CSV：中身は今までの出力と同じ。同じ名前があっても消さない
+    paths = [pathlib.Path(c.post("/api/export/areas/save").json()["path"]) for _ in range(2)]
+    assert paths[0] != paths[1] and all(p.parent == out and p.read_bytes() == c.get("/api/export/areas.csv").content for p in paths)
+    assert c.post("/api/export/unknown/save").status_code == 404
+    assert not [p for p in out.iterdir() if p.suffix == ".tmp"]                        # 途中のファイルを残さない
+    # 新しく読み込んでも覚えている。フォルダが消えたら、理由を出す
+    assert upload(tmp_path).status_code == 200; wait()
+    assert c.get("/api/state").json()["save_folder"] == str(out)
+    out.rename(tmp_path / "moved")
+    assert c.post("/api/project/save", json={"name": "b"}).status_code == 400
+    assert c.post("/api/savefolder", json={"path": ""}).status_code == 200 and c.get("/api/state").json()["save_folder"] == ""
+
+def test_columns_are_remembered(tmp_path):
+    """波形を並べる列の数は、このPCの設定として覚える。保存先フォルダの設定とは互いに消し合わない"""
+    make_demo(tmp_path, 2, 2)
+    assert upload(tmp_path).status_code == 200; wait()
+    assert c.get("/api/state").json()["cols"] == 8 and c.get("/api/state").json()["rt_percent"] == 2
+    # RT一覧で赤くするずれの割合も、同じように覚える
+    assert c.post("/api/rtpercent", json={"percent": 1.5}).status_code == 200 and c.get("/api/state").json()["rt_percent"] == 1.5
+    for bad in (0, -1, 101):
+        assert c.post("/api/rtpercent", json={"percent": bad}).status_code == 400
+    assert c.post("/api/rtpercent", json={"percent": 2}).status_code == 200
+    assert c.post("/api/savefolder", json={"path": str(tmp_path)}).status_code == 200
+    assert c.post("/api/cols", json={"cols": 20}).status_code == 200
+    for bad in (0, 21):
+        assert c.post("/api/cols", json={"cols": bad}).status_code == 400
+    assert upload(tmp_path).status_code == 200; wait()
+    s = c.get("/api/state").json()
+    assert s["cols"] == 20 and s["save_folder"] == str(tmp_path)
+    assert c.post("/api/savefolder", json={"path": ""}).status_code == 200 and c.get("/api/state").json()["cols"] == 20
+    assert c.post("/api/cols", json={"cols": 8}).status_code == 200
+
+def test_reject_molecules(tmp_path):
+    """不採用にした分子は、面積表などから外れる。データは残り、採用に戻せば元どおりになる"""
+    make_demo(tmp_path, 3, 4)
+    assert upload(tmp_path).status_code == 200; wait()
+    names = [m["name"] for m in c.get("/api/state").json()["molecules"]]
+    csvs = lambda: {k: c.get(f"/api/export/{k}.csv").text.lstrip("\ufeff") for k in ("areas", "ratios", "peaks", "molecules")}
+    head = lambda text: text.splitlines()[0].split(",")
+    before, old, mol2 = everything(), csvs(), c.get("/api/molecule/2").json()
+    assert c.post("/api/reject", json={"mols": [2, 3], "on": True}).status_code == 200
+    now = csvs()
+    for k in ("areas", "ratios"):
+        assert [n for n in head(old[k]) if n not in head(now[k])] == names[1:3]
+    # 詳しい出力には残し、不採用と分かるようにする
+    def column(text):
+        i, rows = head(text).index("rejected"), text.splitlines()[1:]
+        n = head(text).index("molecule" if "molecule" in head(text) else "name")
+        return {r.split(",")[n] for r in rows if r.split(",")[i] == "yes"}
+    assert column(now["peaks"]) == column(now["molecules"]) == set(names[1:3])
+    assert [m["name"] for m in c.get("/api/state").json()["molecules"] if m["rejected"]] == names[1:3]
+    assert not {m["name"] for m in c.get("/api/rtmap").json()["molecules"]} & set(names[1:3])
+    assert not {m["name"] for m in c.get("/api/overview/1").json()} & set(names[1:3])
+    assert c.get("/api/molecule/2").json() == mol2                    # 波形と結果はそのまま
+    # 内部標準を不採用にしても、面積比の計算には使える
+    assert c.post("/api/reject", json={"mols": [1], "on": True}).status_code == 200
+    assert "IS_1" not in head(csvs()["ratios"]) and csvs()["ratios"].splitlines()[1].split(",")[1]
+    # 作業ファイルに保存して開いても残る。計算し直しても残る
+    saved = c.get("/api/project/save").content
+    assert c.post("/api/params", json={"values": c.get("/api/params").json()["values"]}).status_code == 200; wait()
+    assert open_project(saved).status_code == 200
+    assert [m["name"] for m in c.get("/api/state").json()["molecules"] if m["rejected"]] == names[:3]
+    assert c.post("/api/reject", json={"mols": [1, 2, 3], "on": False}).status_code == 200
+    assert everything() == before
+    assert c.post("/api/reject", json={"mols": [99], "on": True}).status_code == 400
+
+def test_reset_molecule():
+    """修正のリセット：その分子の修正だけを全部自動検出に戻す。1回の「元に戻す」で復元できる"""
+    c.post("/api/demo"); wait()
+    ids = {m["name"][:3]: m["id"] for m in c.get("/api/state").json()["molecules"] if m["name"].startswith("Ex")}
+    files = [f["id"] for f in c.get("/api/state").json()["files"]]
+    look = lambda i: c.get(f"/api/molecule/{i}").json()
+    ed = lambda i, f, a, **k: c.post("/api/edit", json={"mol": i, "file": f, "action": a, **k}).status_code
+    auto, a, b = look(ids["Ex4"]), ids["Ex4"], ids["Ex1"]
+    assert c.post("/api/reset", json={"mol": a}).status_code == 400                      # 修正がなければ、何もしない
+    assert ed(b, files[0], "none") == 200
+    # 全ファイルで別のピークに切り替え、さらに1件をピークなしにし、1件は自動のまま承認する
+    assert ed(a, files[0], "redetect", start=17.2, end=17.55, all_files=True) == 200
+    assert ed(a, files[1], "none") == 200 and ed(a, files[2], "auto") == 200 and ed(a, files[2], "approve") == 200
+    before, other = look(a), look(b)
+    assert abs(before["slots"][0]["rt"] - 17.35) < .05
+    assert c.post("/api/reset", json={"mol": a, "user": "y"}).json()["changed"] == 19
+    now = look(a)
+    assert now["slots"] == auto["slots"] and [f["peaks"] for f in now["files"]] == [f["peaks"] for f in auto["files"]]
+    assert all(f["status"] == "auto" for f in now["files"]) and [f["approved"] for f in now["files"]] == [0, 0, 1] + [0] * 17
+    assert look(b) == other                                                               # 他の分子の修正は残る
+    assert "修正をリセット" in c.get("/api/export/history.csv").text
+    assert c.post("/api/undo", json={}).json()["count"] == 19 and look(a) == before
+
+def test_sample_types(tmp_path):
+    """サンプルの種類：付けた種類は、計算し直しても、作業ファイルに保存しても残る。結果は変わらない"""
+    make_demo(tmp_path, 5, 2)
+    assert upload(tmp_path).status_code == 200; wait()
+    files = lambda: c.get("/api/state").json()["files"]
+    ids = [f["id"] for f in files()]
+    assert [f["type"] for f in files()] == ["Sample"] * 5                 # 何もしなければ Sample
+    areas = c.get("/api/export/areas.csv").text
+    kinds = ["Others", "QC", "Sample", "Blank", "Standard"]
+    assert c.post("/api/order", json={"files": ids, "types": dict(zip(map(str, ids), kinds))}).status_code == 200
+    assert [f["type"] for f in files()] == kinds and c.get("/api/export/areas.csv").text == areas
+    # 並べ替えだけをしても、種類は消えない
+    assert c.post("/api/order", json={"files": ids[::-1]}).status_code == 200
+    assert [f["type"] for f in files()] == kinds[::-1]
+    rows = [r.split(",") for r in c.get("/api/export/peaks.csv").text.lstrip("\ufeff").strip().splitlines()]
+    i = rows[0].index("sample_type")
+    assert {r[0]: r[i] for r in rows[1:]} == {f["name"]: f["type"] for f in files()}
+    for bad in ({str(ids[0]): "Unknown"}, {"999": "QC"}):
+        assert c.post("/api/order", json={"files": ids, "types": bad}).status_code == 400
+    assert [f["type"] for f in files()] == kinds[::-1]
+    saved = c.get("/api/project/save").content
+    assert upload(tmp_path).status_code == 200; wait()
+    assert [f["type"] for f in files()] == ["Sample"] * 5                 # 新しく読み込むと元に戻る
+    assert open_project(saved).status_code == 200 and [f["type"] for f in files()] == kinds[::-1]
+
+def test_fix_shift_of_one_chromatogram(tmp_path):
+    """1つの波形だけ、RTのずれを直す。頂点の近くをクリックすれば、そのピークを取り直す。波形とRTは変えない"""
+    t = np.arange(4, 6.5, 1 / 60)
+    g = lambda h, c: h * np.exp(-0.5 * ((t - c) / .04) ** 2)
+    shift = [0, 0, .3, 0, 0, 0]                     # 3番目だけ0.3分遅れ、元の位置には妨害の小さいピークがある
+    for i, s in enumerate(shift):
+        y = g(1e4, 5 + s) + (g(2e3, 5) if s else 0) + 200 + np.random.default_rng(i).normal(0, 30, len(t))
+        write_mzml(tmp_path / f"s{i}.mzML", [(200, 100, t, y)])
+    (tmp_path / "m.csv").write_text("name,q1,q3,rt\nA,200,100,5\n")
+    assert upload(tmp_path, "m.csv").status_code == 200; wait()
+    look = lambda: c.get("/api/molecule/1").json()
+    before = look(); fid = before["files"][2]["file"]
+    assert abs(before["files"][2]["peaks"][0]["rt"] - 5) < .02           # 自動では、違うピークを取っている
+    send = lambda rt: c.post("/api/edit", json={"mol": 1, "file": fid, "action": "shift", "start": rt})
+    assert send(5.9).status_code == 422 and look() == before              # 近くにピークがなければ、何も変えない
+    assert send(5.27).status_code == 200
+    now = look(); f = now["files"][2]; q = f["peaks"][0]
+    assert abs(q["rt"] - 5.3) < .01 and abs(q["area"] / (1e4 * .04 * np.sqrt(2 * np.pi) * 60) - 1) < .03
+    assert abs(f["shift"] - .3) < .01 and f["manual_shift"] and f["status"] == "manual" and "RTのずれ" not in f["flags"]
+    assert f["y"] == before["files"][2]["y"] and f["t"] == before["files"][2]["t"]
+    others = lambda m: [x for i, x in enumerate(m["files"]) if i != 2]
+    assert others(now) == others(before) and now["slots"] == before["slots"]
+    m = c.get("/api/rtmap").json()
+    assert m["shifted"] and abs(m["molecules"][0]["shift"][2] - .3) < .02 and abs(m["molecules"][0]["rest"][2]) < .001
+    # 計算し直しても残る。作業ファイルにも残る
+    p = c.get("/api/params").json()["values"]
+    saved = c.get("/api/project/save").content
+    assert c.post("/api/params", json={"values": {**p, "min_sn": 6}}).status_code == 200; wait()
+    assert look()["files"][2]["peaks"] == [q] and look()["files"][2]["shift"] == f["shift"]
+    assert open_project(saved).status_code == 200 and look() == now
+    # 元に戻す、自動検出に戻す、分子のリセット：どれでも、ずれの修正ごと元に戻る
+    assert c.post("/api/undo", json={}).status_code == 200 and look() == before
+    for how in ("auto", "reset", "params"):
+        assert send(5.3).status_code == 200
+        if how == "auto":
+            assert c.post("/api/edit", json={"mol": 1, "file": fid, "action": "auto"}).status_code == 200
+        elif how == "reset":
+            assert c.post("/api/reset", json={"mol": 1}).status_code == 200
+        else:
+            assert c.post("/api/params", json={"values": p, "keep_manual": False}).status_code == 200; wait()
+        assert look() == before, how
+        if how != "params":
+            assert c.post("/api/undo", json={}).status_code == 200
+            assert look()["files"][2]["shift"] == f["shift"] and look()["files"][2]["peaks"] == [q], how
+            assert c.post("/api/undo", json={}).status_code == 200 and look() == before
+
+def test_view_settings(tmp_path):
+    """クロマト表示設定：分子ごとに縦軸・横軸を決められる。ピークや面積は変わらない"""
+    make_demo(tmp_path, 2, 3)
+    assert upload(tmp_path).status_code == 200; wait()
+    m = lambda i: c.get(f"/api/molecule/{i}").json()
+    put = lambda mol, view: c.post("/api/view", json={"mol": mol, "view": view}).status_code
+    areas = c.get("/api/export/areas.csv").text
+    one, every = {"y": 2, "ymax": 5000, "x": 2, "a": 1.2, "b": 1.9}, {"y": 1, "x": 3, "w": 0.4}
+    assert m(1)["view"] is None
+    assert put(1, one) == 200
+    assert m(1)["view"] == one and m(1)["view_own"] and m(2)["view"] is None
+    assert c.get("/api/export/areas.csv").text == areas
+    # 全分子に決めると、分子ごとの設定はなくなる。その後に、1分子だけ変えることもできる
+    assert put(None, every) == 200 and m(1)["view"] == m(2)["view"] == every and not m(1)["view_own"]
+    assert put(1, one) == 200 and m(1)["view"] == one and m(2)["view"] == every
+    saved = c.get("/api/project/save").content
+    assert put(1, None) == 200 and m(1)["view"] == every
+    assert put(None, None) == 200 and m(1)["view"] is None
+    for mol, bad in ((1, {"y": 2, "x": 0}), (1, {"y": 2, "ymax": 0, "x": 0}), (1, {"y": 0, "x": 2, "a": 3, "b": 2}), (1, {"y": 0, "x": 3, "w": 0}),
+                     (1, {"y": 9, "x": 0}), (None, {"y": 0, "x": 2, "a": 1, "b": 2}), (99, every)):
+        assert put(mol, bad) == 400, bad
+    assert m(1)["view"] is None
+    assert open_project(saved).status_code == 200 and m(1)["view"] == one and m(2)["view"] == every
+
 def test_other_sites_cannot_change_data():
+    # 別の名前でこのPCを指すサイト（DNSの細工）からは、読むこともできない
+    assert c.get("/api/folders", headers={"Host": "evil.example"}).status_code == 403
+    assert c.get("/api/state", headers={"Host": "localhost:8000"}).status_code == 200
     assert c.post("/api/demo", headers={"Origin": "https://example.com"}).status_code == 403

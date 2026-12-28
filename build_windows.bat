@@ -13,7 +13,7 @@ if not defined PY (
 build_env\Scripts\python -m pip install -r requirements-windows.txt || goto fail
 build_env\Scripts\python -m PyInstaller --noconfirm mrm.spec || goto fail
 echo.
-echo Done: %cd%\dist\MRMPeakEditor\MRMPeakEditor.exe
+echo Done: %cd%\dist\MRMReader\MRMReader.exe
 pause
 exit /b 0
 :fail

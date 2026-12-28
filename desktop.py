@@ -1,7 +1,8 @@
 """単体ソフトとしての入口。内部のサーバーを動かし、専用ウィンドウで画面を開く"""
 import logging, os, pathlib, socket, sys, threading, time, webbrowser
 
-NAME = "MRM ピーク修正"
+NAME = "MRM Reader"
+# 結果の保存フォルダ。前の名前のままにして、前の版の結果が見えなくならないようにする
 FOLDER = "MRMPeakEditor"
 
 

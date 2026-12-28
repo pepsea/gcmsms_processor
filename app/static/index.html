@@ -1,17 +1,18 @@
 <!DOCTYPE html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>MRM ピーク修正</title><link rel="stylesheet" href="/static/style.css"></head><body>
+<title>MRM Reader</title><link rel="stylesheet" href="/static/style.css"></head><body>
 <header>
-  <h1>MRM ピーク修正 <small id="ver"></small></h1>
+  <h1>MRM Reader <small id="ver"></small></h1>
   <button id="btnImport" title="mzMLと分子リストから、新しく始める">クロマトグラム読み込み</button>
   <button id="btnProject" title="作業の途中を保存する、保存した続きを開く">ファイル</button>
   <button id="btnParams">パラメーター</button>
+  <button id="btnView" title="選んでいる分子の、波形の縦軸と横軸を決める">クロマト表示設定</button>
   <button id="btnList" title="登録RTとメインのチャネルを直す">分子リスト</button>
   <button id="btnOrder">サンプル順</button>
   <button id="btnRt" title="選んでいる分子の、全サンプルのRTと面積">RT確認</button>
   <button id="btnMap" title="全分子×全サンプルのRTのずれを色で見る">RT一覧</button>
   <button id="btnUndo" title="Ctrl/Command + Z">元に戻す</button>
-  <details id="exp"><summary>出力</summary><div class="menu">
+  <details id="exp"><summary>出力</summary><div class="menu"><div class="note where">保存先：<span class="folderNow"></span><br><button class="pickFolder">変える</button></div>
     <a href="/api/export/areas.csv">面積表</a><a href="/api/export/ratios.csv">内部標準との面積比</a>
     <a href="/api/export/peaks.csv">ピーク詳細</a><a href="/api/export/history.csv">修正履歴</a><a href="/api/export/params.csv">設定値</a><a href="/api/export/molecules.csv">分子リスト</a></div></details>
   <label class="right">作業者 <input id="user" size="10" placeholder="名前"></label>
@@ -20,16 +21,18 @@
   <aside>
     <input id="search" placeholder="分子名を検索">
     <label><input type="checkbox" id="todoOnly"> 要確認だけ</label>
+    <label><input type="checkbox" id="hideRej"> 不採用を隠す</label>
     <div id="summary"></div>
+    <div class="note legend"><i class="dot r"></i>要確認　<i class="dot g"></i>修正済み（緑の枠）</div>
     <ul id="mols"></ul>
   </aside>
   <section>
     <div id="bar">
       <div class="seg" id="modes"><button data-m="grid" class="on">ファイル別</button><button data-m="overlay">重ね表示</button><button data-m="all">全分子</button></div>
       <span id="gridTools">
-        <label>列 <select id="cols"><option>2<option>3<option selected>4<option>5<option>6<option>8</select></label>
-        <label>順 <select id="order"><option value="file">サンプル順<option value="flag">要確認を先に</select></label>
-        <label><input type="checkbox" id="sameY"> 縦軸をそろえる</label>
+        <label>列 <select id="cols"><option>1<option>2<option>3<option>4<option>5<option>6<option selected>8<option>10<option>12<option>15<option>20</select></label>
+        <label>順 <select id="order"><option value="file">サンプル順<option value="flag">要確認を先に<option value="edited">修正済みを先に<option value="type">種類順</select></label>
+        <label><input type="checkbox" id="sameY" checked> 縦軸をそろえる</label>
       </span>
       <label id="subTool">確認チャネル <select id="subMode"><option value="real">実際の高さ<option value="fit">メインに高さをそろえる<option value="off">隠す</select></label>
       <label id="rangeTool"><input type="checkbox" id="fullX"> 全時間</label>
@@ -38,12 +41,12 @@
       <span id="allTools" hidden><label>ファイル <select id="fileSel"></select></label>
         <label><input type="checkbox" id="norm" checked> 各ピークの高さをそろえる</label></span>
     </div>
-    <div id="title"></div><div id="help"></div>
+    <div id="typeKey" class="note"></div><div id="title"></div><div id="help"></div>
     <div id="view"></div>
   </section>
 </main>
-<div id="big" hidden><div class="box"><div id="bigHead"></div><canvas id="bigCanvas"></canvas><div class="row">
-  <button data-a="approve">承認（Enter）</button><button data-a="none">ピークなし（N）</button><button data-a="auto">自動検出に戻す</button><button id="bigClose">閉じる（Esc）</button></div></div></div>
+<div id="big" hidden><div class="box"><div id="bigHead"></div><div id="bigHint" class="note"></div><canvas id="bigCanvas"></canvas><div class="row">
+  <button id="bigShift" title="正しいピークの頂点をクリックして、このサンプルのRTのずれを直します">RTのずれを直す（R）</button><button data-a="approve">承認（Enter）</button><button data-a="none">ピークなし（N）</button><button data-a="auto">自動検出に戻す</button><button id="bigClose">閉じる（Esc）</button></div></div></div>
 <dialog id="dlgImport"><form method="dialog"><h2>クロマトグラム読み込み</h2>
   <p class="note">装置のデータから、新しく始めます。保存した作業の続きは、「ファイル」から開いてください。</p>
   <label>波形データ（.mzML、複数選択可）<input type="file" id="fMzml" multiple accept=".mzML,.mzml"></label>
@@ -52,33 +55,55 @@
   <div class="row"><button id="doImport" value="x">読み込む</button><button id="doDemo" value="x">練習用データを使う</button><button value="cancel">閉じる</button></div></form></dialog>
 <dialog id="dlgProject"><h2>ファイル</h2>
   <h3>保存</h3><p class="note">波形、ピークの修正、承認、履歴、サンプル順、パラメーター、分子リストの変更、RT補正を、1つのファイル（.mrm）に全部入れます。元のmzMLがなくても続けられます。</p>
-  <label>ファイル名 <input id="projName" size="34"> .mrm</label><div class="row"><button id="projSave">保存する</button></div>
+  <label>ファイル名 <input id="projName" size="34"> .mrm</label>
+  <p class="place">保存先：<b class="folderNow"></b> <button class="pickFolder">フォルダを選ぶ</button> <button id="projDefault">ダウンロードの場所に戻す</button></p>
+  <div class="row"><button id="projSave">保存する</button><button id="projOver" hidden>上書きする</button><span id="projSaved" class="note"></span></div>
   <h3>開く</h3><label>保存したファイル（.mrm）<input type="file" id="projFile" accept=".mrm"></label>
   <p class="note">今の作業は消さず、old フォルダに移します。手元に残したいときは、先に保存してください。</p>
   <div class="row"><button id="projOpen">開く</button><button id="projClose">閉じる（Esc）</button></div><p id="projNote" class="note err"></p></dialog>
+<dialog id="dlgFolder"><h2>保存先フォルダを選ぶ</h2>
+  <div class="row" id="foldPlaces"></div>
+  <div class="row"><input id="foldPath" aria-label="フォルダの場所"><button id="foldGo">移動</button></div>
+  <ul id="foldList"></ul><p id="foldNote" class="note err"></p>
+  <div class="row"><button id="foldOk">このフォルダにする</button><button id="foldCancel">キャンセル</button></div></dialog>
+<dialog id="dlgView"><h2 id="viewTitle"></h2><p class="note">変わるのは見え方だけです。ピークや面積には影響しません。</p>
+  <h3>縦軸</h3>
+  <label><input type="radio" name="vy" value="0"> 全サンプルでそろえる</label>
+  <label><input type="radio" name="vy" value="1"> サンプルごとに合わせる</label>
+  <label><input type="radio" name="vy" value="2"> 上限を決める <input type="number" id="vYmax" min="0" step="any"></label>
+  <h3>横軸</h3>
+  <label><input type="radio" name="vx" value="0"> 標準（ピークを探す範囲）</label>
+  <label><input type="radio" name="vx" value="1"> 測定した全時間</label>
+  <label><input type="radio" name="vx" value="3"> RTを中心に ± <input type="number" id="vW" min="0" step="0.05"> 分</label>
+  <label><input type="radio" name="vx" value="2"> <input type="number" id="vA" step="0.05"> 〜 <input type="number" id="vB" step="0.05"> 分</label>
+  <p id="viewNote" class="note err"></p>
+  <div class="row"><button id="vMol"></button><button id="vAll">全分子に適用</button><button id="vReset"></button><button id="vClose">閉じる（Esc）</button></div></dialog>
 <dialog id="dlgParams"><form method="dialog"><h2>パラメーター</h2><div id="pf"></div>
   <label><input type="checkbox" id="keep" checked> 人が修正・承認した結果は変えない</label>
   <div class="row"><button id="pMol" value="x">この分子に適用</button><button id="pAll" value="x">全分子に適用</button><button type="button" id="pDef">初期値を入れる</button><button value="cancel">閉じる</button></div></form></dialog>
-<dialog id="dlgOrder"><h2>サンプル順</h2>
+<dialog id="dlgOrder"><h2>サンプルの順番と種類</h2>
   <p class="note">行をドラッグするか、番号を書き換えると移動します。波形の並び、RT確認のグラフ、CSVの行の順番に使います。</p>
-  <div class="row"><button id="oName">名前順</button><button id="oRead">読み込んだ順</button><button id="oRev">逆順</button></div>
+  <div class="row"><button id="oType">種類順</button><button id="oName">名前順</button><button id="oRead">読み込んだ順</button><button id="oRev">逆順</button></div>
+  <div class="row bulk">種類をまとめて付ける：名前に <input id="oFind" size="10" aria-label="名前に含む文字"> を含むものを <select id="oKind"></select> に <button id="oSet">変える</button> <button id="oGuess" title="名前の中の blank、QC、std などから付けます">名前から推定</button></div>
+  <p id="oNote" class="note"></p>
   <ol id="orderList"></ol>
-  <div class="row"><button id="oSave">この順番にする</button><button id="oClose">閉じる</button></div></dialog>
-<dialog id="dlgRt"><h2 id="rtTitle"></h2><div id="rtLegend" class="note"></div>
+  <div class="row"><button id="oSave">保存する</button><button id="oClose">閉じる</button></div></dialog>
+<dialog id="dlgRt"><h2 id="rtTitle"></h2><div class="row mapTools"><label title="オンにすると、多くの分子のピークを目印にサンプルごとのずれを見積もり、この分子だけを検出し直します。人が直した結果は変えません"><input type="checkbox" id="rtCorrect"> <b>RT補正</b>（この分子だけ）</label>
+    <label>基準 <select id="rtKind"><option value="reg">登録RT<option value="common">共通RT</select> から <input type="number" id="rtX" min="0.1" max="100" step="0.5" value="2"> % 以上のずれを赤にする</label></div>
+  <div id="rtLegend" class="note"></div><div id="rtTypes" class="note"></div>
   <canvas id="rtLine"></canvas><canvas id="rtBar"></canvas>
-  <p id="rtNote" class="note"></p><div class="row"><button id="rtClose">閉じる（Esc）</button></div></dialog>
+  <p class="note">1つずつ直すには、そのサンプルの点か棒をクリックします。拡大画面で正しいピークをクリックすると、ここに戻ります。</p><p id="rtNote" class="note"></p><div class="row"><button id="rtClose">閉じる（Esc）</button></div></dialog>
 <dialog id="dlgList"><h2>分子リスト</h2>
   <p class="note">変更は、今読み込んでいるデータの中だけに保存します。元の分子リスト（CSV）は変わりません。新しく読み込むと、CSVの値に戻ります。</p>
   <div class="row mapTools"><input id="listFind" placeholder="分子名を検索"><label>並び <select id="listSort"><option value="list">リスト順<option value="gap">登録RTとの差が大きい順</select></label>
     <label><input type="checkbox" id="listChanged"> 変更した分子だけ</label></div>
-  <div id="listScroll"><table id="listTable"><thead><tr><th>分子<th>メイン（Q1 / Q3）<th>登録RT（分）<th>共通RT（分）<th>差<th>ピーク<th></tr></thead><tbody></tbody></table></div>
+  <div id="listScroll"><table id="listTable"><thead><tr><th>採用<th>分子<th>メイン（Q1 / Q3）<th>登録RT（分）<th>共通RT（分）<th>差<th>ピーク<th></tr></thead><tbody></tbody></table></div>
   <p id="listNote" class="note"></p><div class="row"><button id="listSave">保存して検出し直す</button><button id="listClose">閉じる（Esc）</button></div></dialog>
 <dialog id="dlgMap"><h2 id="mapTitle"></h2>
-  <div class="row mapTools"><label title="オンにすると、多くの分子のピークを目印にサンプルごとのずれを見積もり、ピークを探す位置を直します。波形は変えません"><input type="checkbox" id="mapCorrect"> <b>RT補正</b></label>
-    <label>色 <select id="mapKind"><option value="reg">登録RTからのずれ（%）<option value="common">共通RTからのずれ（分）</select></label>
+  <div class="row mapTools"><label title="オンにすると、多くの分子のピークを目印にサンプルごとのずれを見積もり、ピークを探す位置を直します。波形は変えません"><input type="checkbox" id="mapCorrect"> <b>RT補正</b>（全分子）</label>
+    <label>基準 <select id="mapKind"><option value="reg">登録RT<option value="common">共通RT</select> から <input type="number" id="mapX" min="0.1" max="100" step="0.5" value="2"> % 以上のずれを赤にする</label>
     <label id="mapShowTool">補正 <select id="mapShow"><option value="rest">補正後の残り<option value="shift">補正前のずれ</select></label>
     <label>縦の並び <select id="mapSort"><option value="rt">RT順<option value="shift">ずれの大きい順<option value="list">分子リスト順</select></label>
-    <label>色の範囲 <select id="mapScale"></select></label>
     <label><input type="checkbox" id="mapFit" checked> 全分子を1画面に収める</label><canvas id="mapKey"></canvas></div>
   <canvas id="mapHead"></canvas><div id="mapScroll"><canvas id="mapBody"></canvas></div>
   <p id="mapNote" class="note"></p><div class="row"><button id="mapList">分子リストで登録RTを直す</button><button id="mapClose">閉じる（Esc）</button></div></dialog>

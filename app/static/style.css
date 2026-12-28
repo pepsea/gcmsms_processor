@@ -38,3 +38,26 @@ h1 small{font-size:11px;font-weight:400;color:#566273}#folder{word-break:break-a
 #listTable{border-collapse:collapse;width:100%}#listTable th{position:sticky;top:0;background:var(--pale);text-align:left;font-weight:600;font-size:12.5px;white-space:nowrap}#listTable th,#listTable td{padding:4px 9px;border-bottom:1px solid var(--line)}
 #listTable td{white-space:nowrap;font-variant-numeric:tabular-nums}#listTable input{width:84px;text-align:right}#listTable tr.mod{background:#fbf4e6}#listTable .far{color:var(--red)}#listTable small{color:#566273;display:block}#listTable button{padding:2px 8px;font-size:12.5px}#listTable a{color:var(--navy);cursor:pointer}#listNote.err{color:var(--red)}
 #dlgProject h3{font-size:14px;color:var(--navy);border-bottom:1px solid var(--line);margin:16px 0 6px}#projFile{display:block;margin-top:3px}.note.err{color:var(--red)}
+.folderNow{word-break:break-all}.place button,.where button{padding:2px 9px;font-size:12.5px}.where{padding:8px 12px;border-bottom:1px solid var(--line);width:260px}
+#dlgFolder{width:min(680px,94vw)}#foldPath{flex:1;min-width:200px}#foldList{list-style:none;margin:10px 0 0;padding:0;height:min(42vh,360px);overflow:auto;border:1px solid var(--line);border-radius:4px}
+#foldList li{border-bottom:1px solid var(--line)}#foldList button{border:0;border-radius:0;width:100%;text-align:left;padding:6px 12px}#foldList .up{color:#566273}
+.grid.slim{gap:4px}.slim .ph{padding:1px 3px;font-size:11px;gap:2px}.slim .ph b{text-overflow:clip}.slim .why{padding:0 3px 2px;font-size:10px}.slim canvas{height:104px}
+.panel.edited{border-color:#3f7d63;box-shadow:0 0 0 1px #3f7d63}.panel.edited.sel{box-shadow:0 0 0 1px #3f7d63,0 0 0 4px #5b7ba388}#big.edited .box{box-shadow:0 0 0 3px #3f7d63}
+#mols .e{color:#3f7d63;font-variant-numeric:tabular-nums;margin-left:auto}#mols .on .e{color:#bfe3d2}#mols .n{min-width:22px;text-align:right}
+.legend{font-size:12px}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:4px}.dot.r{background:var(--red)}.dot.g{background:#3f7d63}
+#title button{margin-left:12px;font-size:13px;font-weight:400;padding:2px 10px;vertical-align:middle}.rejmark{background:#6b7480;color:#fff;border-radius:3px;padding:1px 8px;margin-left:10px;font-size:13px}
+#mols li.rej span:first-child{text-decoration:line-through;color:#8a94a0}#mols li.rej.on span:first-child{color:#d5dbe3}#mols li.rej .n,#mols li.rej .e{visibility:hidden}
+#view.rej{background:#eceff2}#view.rej .grid,#view.rej>canvas{opacity:.5}#listTable tr.rej td:nth-child(n+2){opacity:.45}#listTable td input[type=checkbox]{width:auto}
+.why{display:flex;justify-content:space-between;gap:6px}.why span{overflow:hidden;text-overflow:ellipsis}.why i{font-style:normal;font-size:10px;color:#3f7d63;flex:none;align-self:center}.slim .why{gap:2px}.slim .why span{text-overflow:clip}
+/* 狭いときは、ボタンを名前の上の段に回す（wrap-reverse は後ろの要素を上の段に置く） */
+#title{display:flex;flex-wrap:wrap-reverse;align-items:flex-end;gap:6px 10px}#title>div:first-child{flex:1 1 340px;min-width:0;overflow-wrap:anywhere}.acts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;margin-left:auto}#title .acts button{margin:0}
+/* サンプルの種類：サンプル名の所を塗る。RT確認の面積の棒も、この色をそのまま使う */
+:root{--t-Blank:#c8ccd2;--t-Standard:#7fcfd0;--t-QC:#f2cd5c;--t-Sample:#a9bfe0;--t-Others:#cdaae0}
+.panel[data-t] .ph{background:var(--t);border-radius:3px 3px 0 0}#bigName{background:var(--t);padding:2px 8px;border-radius:3px}.typeHead{grid-column:1/-1;font-size:13px;font-weight:600;color:var(--navy);padding:3px 8px;border-radius:3px;border-left:4px solid #8a94a0;background:var(--t)}
+#typeKey{margin-top:6px}#typeKey i,.tchip{display:inline-block;width:14px;height:11px;border:1px solid #aab6c5;margin:0 4px 0 12px;vertical-align:-1px;background:var(--t)}#typeKey i:first-child{margin-left:0}
+#orderList li{background:var(--t)}#orderList li span{flex:1}#orderList select{padding:1px 5px}.bulk{align-items:center;font-size:13px;gap:6px}
+#mapX,#rtX{width:66px;text-align:right}
+#bigShift.on{background:var(--red);color:#fff;border-color:var(--red)}#bigHint{min-height:20px}#bigHint.on{color:var(--red)}
+#rtLine,#rtBar{cursor:pointer}#dlgRt{max-height:97vh}#dlgRt .note{margin:4px 0}#rtLine{height:min(30vh,300px)}#rtBar{height:min(36vh,340px)}
+#rtTypes i{border:1px solid #8a94a0;background:var(--t);display:inline-block;width:14px;height:11px;margin:0 4px 0 12px;vertical-align:-1px}
+#dlgView h3{font-size:14px;color:var(--navy);border-bottom:1px solid var(--line);margin:14px 0 4px}#dlgView input[type=number]{width:96px;text-align:right}#dlgView label{margin:5px 0}label.fixed{opacity:.5}
