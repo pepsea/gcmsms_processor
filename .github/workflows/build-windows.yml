@@ -30,7 +30,7 @@ jobs:
         shell: pwsh
         run: |
           $env:MRM_DATA = "$env:RUNNER_TEMP\exe_data"
-          $env:MRM_TEST_SECONDS = "40"
+          $env:MRM_TEST_SECONDS = "60"
           $p = Start-Process dist\MRMReader\MRMReader.exe -ArgumentList "--browser" -PassThru
           $u = "http://127.0.0.1:48765"
           foreach ($i in 1..30) { try { $s = Invoke-RestMethod "$u/api/state"; break } catch { Start-Sleep 1 } }
@@ -42,6 +42,18 @@ jobs:
           $rows = ((Invoke-WebRequest "$u/api/export/areas.csv").Content.Trim() -split "`n").Count
           "version $($s.version) / molecules $($s.molecules.Count) / files $($s.files.Count) / csv rows $rows"
           if ($s.molecules.Count -ne 29 -or $rows -ne 21) { throw "Unexpected result" }
+          # 日本語と空白を含むフォルダに、作業ファイルとCSVを保存し、作業ファイルを開き直す
+          $out = (New-Item -ItemType Directory "$env:RUNNER_TEMP\保存 先").FullName
+          $json = "application/json; charset=utf-8"
+          Invoke-RestMethod "$u/api/savefolder" -Method Post -ContentType $json -Body (@{path = $out} | ConvertTo-Json) | Out-Null
+          $saved = Invoke-RestMethod "$u/api/project/save" -Method Post -ContentType $json -Body (@{name = "試し"} | ConvertTo-Json)
+          $csv = Invoke-RestMethod "$u/api/export/areas/save" -Method Post
+          foreach ($f in $saved.path, $csv.path) { if (-not (Test-Path -LiteralPath $f)) { throw "Not saved: $f" }; "saved $((Get-Item -LiteralPath $f).Length) bytes" }
+          Copy-Item -LiteralPath $saved.path "$env:RUNNER_TEMP\reopen.mrm"
+          $o = Invoke-RestMethod "$u/api/project/open" -Method Post -Form @{file = Get-Item "$env:RUNNER_TEMP\reopen.mrm"}
+          $n = (Invoke-RestMethod "$u/api/state").molecules.Count
+          "reopened $($o.name) / molecules $n / folders $((Invoke-RestMethod "$u/api/folders").places.Count)"
+          if ($n -ne 29) { throw "Could not reopen the project" }
           if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "The exe did not close" }
           "exit code $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { throw "The exe ended with an error" }
