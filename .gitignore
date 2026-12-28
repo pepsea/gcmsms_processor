@@ -4,6 +4,7 @@ data/*
 *.mzML
 *.mzml
 *.db
+*.mrm
 *.db-wal
 *.db-shm
 *.raw

@@ -1,12 +1,12 @@
 :root{--navy:#17365d;--mid:#5b7ba3;--line:#d5dbe3;--pale:#eef2f7;--red:#9b2335;--text:#222b36}
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;height:100vh;display:flex;flex-direction:column;font:14px/1.5 system-ui,"Hiragino Sans","Noto Sans CJK JP","Yu Gothic UI",sans-serif;color:var(--text);background:#fff}
-header{display:flex;align-items:center;gap:8px;padding:8px 14px;border-bottom:2px solid var(--navy)}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:8px 14px;border-bottom:2px solid var(--navy)}
 h1{font-size:17px;color:var(--navy);margin:0 14px 0 0;white-space:nowrap}h2{font-size:17px;color:var(--navy);margin:0 0 12px}
 button,select,input{font:inherit;color:inherit}button,summary{background:#fff;border:1px solid #aab6c5;border-radius:4px;padding:4px 11px;cursor:pointer;white-space:nowrap}
 button:hover,summary:hover{background:var(--pale)}button:disabled{opacity:.45}:focus-visible{outline:2px solid var(--mid);outline-offset:1px}
 input:not([type=checkbox]):not([type=file]),select{border:1px solid #aab6c5;border-radius:4px;padding:3px 7px;background:#fff}
-.right{margin-left:auto}details{position:relative}summary{list-style:none}.menu{position:absolute;top:34px;z-index:9;background:#fff;border:1px solid #aab6c5;border-radius:4px;min-width:180px}
+.right{margin-left:auto;white-space:nowrap}details{position:relative}summary{list-style:none}.menu{position:absolute;top:34px;z-index:9;background:#fff;border:1px solid #aab6c5;border-radius:4px;min-width:180px}
 .menu a{display:block;padding:7px 12px;color:var(--navy);text-decoration:none}.menu a:hover{background:var(--pale)}
 main{flex:1;display:flex;min-height:0}aside{width:250px;flex:none;border-right:1px solid var(--line);padding:10px;display:flex;flex-direction:column;gap:6px}
 #mols{list-style:none;margin:0;padding:0;overflow:auto;flex:1}#mols li{display:flex;justify-content:space-between;gap:6px;padding:4px 8px;border-radius:4px;cursor:pointer}
@@ -29,3 +29,12 @@ dialog{border:1px solid #aab6c5;border-radius:6px;padding:18px;width:min(720px,9
 .empty{padding:60px 0;text-align:center;color:#566273}
 .key{display:inline-block;width:18px;height:3px;vertical-align:middle;margin-right:5px}
 h1 small{font-size:11px;font-weight:400;color:#566273}#folder{word-break:break-all}
+#orderList{list-style:none;margin:10px 0 0;padding:0;border:1px solid var(--line);border-radius:4px;max-height:52vh;overflow:auto}#orderList li{display:flex;align-items:center;gap:10px;padding:3px 10px;border-bottom:1px solid var(--line);cursor:grab;user-select:none}
+#orderList li.drag{opacity:.4}#orderList li.to{box-shadow:inset 0 2px 0 var(--red)}#orderList input{width:58px;text-align:right}#orderList span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#dlgRt{width:min(1200px,96vw)}#rtLine{height:min(34vh,300px)}#rtBar{height:min(40vh,360px)}#rtLegend i{height:0;border-top:3px solid;background:none}#rtLegend span{margin-right:16px;white-space:nowrap}
+#dlgMap{width:min(1400px,97vw);max-width:none;max-height:96vh}.mapTools{align-items:center;margin:0 0 8px;gap:6px 18px}.mapTools label{margin:0}#mapKey{width:230px;height:34px}
+#mapHead{height:112px}#mapScroll{height:clamp(160px,calc(96vh - 390px),700px);overflow-y:scroll}#mapBody{cursor:pointer}
+#dlgList{width:min(1050px,97vw);max-width:none;max-height:96vh}#listScroll{height:clamp(160px,calc(96vh - 330px),640px);overflow:auto;border:1px solid var(--line);border-radius:4px}
+#listTable{border-collapse:collapse;width:100%}#listTable th{position:sticky;top:0;background:var(--pale);text-align:left;font-weight:600;font-size:12.5px;white-space:nowrap}#listTable th,#listTable td{padding:4px 9px;border-bottom:1px solid var(--line)}
+#listTable td{white-space:nowrap;font-variant-numeric:tabular-nums}#listTable input{width:84px;text-align:right}#listTable tr.mod{background:#fbf4e6}#listTable .far{color:var(--red)}#listTable small{color:#566273;display:block}#listTable button{padding:2px 8px;font-size:12.5px}#listTable a{color:var(--navy);cursor:pointer}#listNote.err{color:var(--red)}
+#dlgProject h3{font-size:14px;color:var(--navy);border-bottom:1px solid var(--line);margin:16px 0 6px}#projFile{display:block;margin-top:3px}.note.err{color:var(--red)}

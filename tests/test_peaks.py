@@ -69,8 +69,16 @@ def test_common_rt_beats_taller_single():
 def test_two_common_peaks():
     rng = np.random.default_rng(2)
     tr = [(T, g(4.9, 5e3, .04) + g(5.1, 4e3, .04) + rng.normal(300, 50, len(T))) for _ in range(8)]
-    slots, res = process_molecule(tr, 4.9, P)
+    # 設定で2本にしたときは、2本とも取れる
+    slots, res = process_molecule(tr, 4.9, {**P, "max_peaks": 2})
     assert len(slots) == 2 and all([q["slot"] for q in r] == [1, 2] for r in res)
+    # 普段は、登録RTに近い1本だけを取る。選ばなかった候補のRTは残す
+    for rt0, take, other, h in ((4.9, 4.9, 5.1, 5e3), (5.1, 5.1, 4.9, 4e3)):
+        slots, res = process_molecule(tr, rt0, P)
+        assert len(slots) == 1 and abs(slots[0]["rt"] - take) < .02
+        assert len(slots[0]["others"]) == 1 and abs(slots[0]["others"][0] - other) < .02
+        e = [r[0]["area"] / true_area(h, .04) - 1 for r in res]
+        print("1本だけ", rt0, np.mean(e)); assert all(len(r) == 1 for r in res) and abs(np.mean(e)) < .05
 
 def test_neighbour_does_not_bend_baseline():
     """隣に3倍の高さの妨害ピークがあっても、面積が変わらない"""
@@ -155,3 +163,15 @@ def test_bad_fit_falls_back_to_vertical_split():
     q = detect(T, y + 500 + rng.normal(0, 30, len(T)), P, 4.3, 5.7)[0]
     part = split_peak(T, y + 500, P, {**q, "end": 5.5}, 5.2, 5.3, "main")
     assert part["split"] == "cut" and "肩を縦に区切り" in make_flags([{**part, "slot": 1}], [{"rt": part["rt"]}], {}, P)
+
+def test_neighbour_at_window_edge():
+    """探す範囲の端（登録RT±0.5分）に隣の高いピークがかかっても、面積が狂わない"""
+    rng, worst = np.random.default_rng(12), []
+    for gap in np.arange(.40, .66, .02):
+        for side in (-1, 1):
+            tr = [(T, g(5, 5e3, .04) + g(5 + side * gap, 1e4, .04) + 500 + rng.normal(0, 60, len(T))) for _ in range(6)]
+            _, res = process_molecule(tr, 5, P)
+            e = [r[0]["area"] / true_area(5e3, .04) - 1 for r in res if r and abs(r[0]["rt"] - 5) < .05]
+            assert len(e) == 6
+            worst += e
+    print("範囲の端の隣ピーク 最大のずれ", max(worst, key=abs)); assert np.mean(np.abs(worst) < .05) > .95 and max(np.abs(worst)) < .10

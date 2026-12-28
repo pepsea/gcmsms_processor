@@ -6,7 +6,7 @@ DEFAULT_PARAMS = {
     "rt_window": 0.5,        # 登録RTの前後、何分までピークを探すか
     "common_tol": 0.10,      # ファイル間で「共通のRT」とみなす幅（±分）
     "common_fraction": 0.5,  # 2本目以降のピークを採用するのに必要なファイルの割合
-    "max_peaks": 2,          # 1分子あたりに取るピークの最大数
+    "max_peaks": 1,          # 1分子あたりに取るピークの最大数（普段は1本だけ）
     "second_ratio": 0.10,    # 2本目を採用する最小の高さ（主ピークに対する比）
     "split_depth": 0.10,     # 谷の深さが、低い方の山の高さのこの割合以上なら2本に分ける
     "smooth_points": 5,      # 平滑化の幅（点数）。検出だけに使い、面積には使わない
@@ -14,6 +14,7 @@ DEFAULT_PARAMS = {
     "edge_fraction": 0.01,   # ピークの端とみなす高さ（頂点に対する比）
     "flag_sn": 10.0,         # これ未満のS/N比は「要確認」
     "flag_rt": 0.10,         # 共通RTからこれを超えてずれたら「要確認」
+    "channel_tol": 0.05,     # メインと確認チャネルのRTが一致したとみなす幅（±分）
     "flag_overlap": 0.30,    # 谷の高さが低い方の山のこの割合を超えたら「要確認」
     "flag_shape": 0.80,      # ガウス形状との一致度がこれ未満なら「要確認」
 }
@@ -213,6 +214,22 @@ def detect(t, y, p, lo, hi, min_sn=None):
                 "saturated": bool(height > 20 * noise and (top >= top.max() * 0.9999).sum() >= 4),
             })
         k = m + 1
+    return out
+
+
+def detect_auto(t, y, p, lo, hi, min_sn=None):
+    """自動検出用。探すのは lo〜hi の中だけだが、ベースラインと両端は波形全体から決める。
+    範囲の中だけで決めると、端にかかった隣のピークの斜面をベースラインと間違え、面積が大きく狂う"""
+    found = detect(t, y, p, lo, hi, min_sn)
+    if not found:
+        return []
+    whole = detect(t, y, p, t[0], t[-1], min_sn)
+    out = []
+    for q in found:
+        w = next((w for w in whole if abs(w["rt"] - q["rt"]) < 1e-6), None)
+        # 全体で見ると隣の山と1本にまとまるときは、範囲の中だけの結果を使う
+        merged = w and any(o is not q and w["start"] < o["rt"] < w["end"] for o in found)
+        out.append(w if w and not merged else q)
     return out
 
 
@@ -434,8 +451,36 @@ def integrate_exact(t, y, p, lo, hi):
             "overlap": 0.0, "saturated": False}
 
 
-def find_common(cands, rt0, n_files, p):
-    """全ファイルの候補から、登録RTに近く、多くのファイルに共通するRTを選ぶ"""
+def channel_peaks(t, y, p, lo, hi):
+    """確認チャネルのピークを探す。RTの照合だけに使い、面積は使わない。肩の位置も候補に入れる"""
+    out = []
+    for q in detect(t, y, p, lo, hi):
+        noise = q["height"] / q["sn"]
+        out.append({"rt": q["rt"], "height": q["height"], "noise": noise})
+        f = find_shoulder(t, y, q)
+        if f:
+            i = int(np.argmin(np.abs(t - f[1])))
+            out.append({"rt": f[1], "height": max(float(smooth(y, 3)[0][i] - q["base_start"]), noise), "noise": noise})
+    return out
+
+
+def channel_match(q, mains, sub, p):
+    """メインのピーク q と同じRTに、確認チャネルのピークがあるか。
+    True：ある　False：見えるはずなのに、ない　None：確認チャネルが弱くて判断できない"""
+    if not sub:
+        return None
+    if min(abs(s["rt"] - q["rt"]) for s in sub) <= p["channel_tol"]:
+        return True
+    # 他のピークでの高さの比から、確認チャネルに見えるはずの高さを見積もる
+    ratios = [s["height"] / max(m["height"], 1e-9) for m in mains for s in sub if abs(s["rt"] - m["rt"]) <= p["channel_tol"]]
+    if ratios and q["height"] * max(ratios) < 2 * p["min_sn"] * sub[0]["noise"]:
+        return None
+    return False
+
+
+def find_common(cands, rt0, n_files, p, subs=None):
+    """全ファイルの候補から、登録RTに近く、多くのファイルに共通するRTを選ぶ。
+    subs（確認チャネルのピーク）を渡すと、確認チャネルとRTが合うものを優先する"""
     items = [(c["rt"], f, c["shape"], c["height"]) for f, cs in enumerate(cands) for c in cs]
     tol, groups = p["common_tol"], []
     while items and len(groups) < 6:
@@ -456,15 +501,28 @@ def find_common(cands, rt0, n_files, p):
         items = [it for it in items if abs(it[0] - center) > tol]
     if not groups:
         return []
+    if subs:
+        for g in groups:
+            seen = []
+            for cs, chans in zip(cands, subs):
+                near = [c for c in cs if abs(c["rt"] - g["rt"]) <= tol]
+                if near:
+                    q = min(near, key=lambda c: abs(c["rt"] - g["rt"]))
+                    seen += [m for m in (channel_match(q, cs, sub, p) for sub in chans) if m is not None]
+            g["match"] = float(np.mean(seen)) if seen else None
+        good = [g for g in groups if g["match"] is not None and g["match"] >= 0.5]
+        # RTが合うものがあれば、合わないものは妨害とみなして除く。どれも合わなければ、メインだけで決める
+        if good:
+            groups = good[:1] + [g for g in groups if g is not good[0] and (g["match"] is None or g["match"] >= 0.5)]
     main = groups[0]
     main["main"] = True
-    keep = [main]
+    keep, others = [main], []
     for g in groups[1:]:
-        if len(keep) >= p["max_peaks"]:
-            break
         if g["files"] / n_files >= p["common_fraction"] and g["height"] >= p["second_ratio"] * main["height"]:
-            keep.append(g)
-    return [{"rt": g["rt"], "main": bool(g.get("main"))} for g in sorted(keep, key=lambda g: g["rt"])]
+            (keep if len(keep) < p["max_peaks"] else others).append(g)
+    # 条件を満たすのに選ばなかった候補も、人が気づけるようにRTを残す
+    main["others"] = sorted(g["rt"] for g in others)
+    return [{"rt": g["rt"], "main": bool(g.get("main")), "others": g.get("others", [])} for g in sorted(keep, key=lambda g: g["rt"])]
 
 
 def assign(peaks, slots, tol):
@@ -478,18 +536,19 @@ def assign(peaks, slots, tol):
     return sorted(out, key=lambda q: q["slot"]), [peaks[i] for i in range(len(peaks)) if i not in used_p]
 
 
-def process_molecule(traces, rt0, p, lo=None, hi=None, find=detect):
+def process_molecule(traces, rt0, p, lo=None, hi=None, find=detect_auto, subs=None):
     """1分子について全ファイルをまとめて処理する。traces は (時間, 強度) または None のリスト。
-    人が幅を選んだときは、find に redetect を渡す"""
+    人が幅を選んだときは、find に redetect を渡す。
+    subs は、ファイルごとの、確認チャネルのピーク（channel_peaks の結果）のリスト"""
     lo = rt0 - p["rt_window"] if lo is None else lo
     hi = rt0 + p["rt_window"] if hi is None else hi
     cands = [find(*tr, p, lo, hi) if tr else [] for tr in traces]
     n_files = max(1, sum(tr is not None for tr in traces))
-    slots = find_common(cands, rt0, n_files, p)
+    slots = find_common(cands, rt0, n_files, p, subs)
     if not slots:
         # 弱いピークでも、多くのファイルで同じRTにあれば本物の可能性が高いので採用する
         cands = [find(*tr, p, lo, hi, min_sn=min(3.0, p["min_sn"])) if tr else [] for tr in traces]
-        slots = [s for s in find_common(cands, rt0, n_files, p)
+        slots = [s for s in find_common(cands, rt0, n_files, p, subs)
                  if sum(any(abs(c["rt"] - s["rt"]) <= p["common_tol"] for c in cs) for cs in cands) >= p["common_fraction"] * n_files]
     results = []
     for tr, cs in zip(traces, cands):
@@ -506,8 +565,8 @@ def process_molecule(traces, rt0, p, lo=None, hi=None, find=detect):
     return slots, results
 
 
-def make_flags(peaks, slots, widths, p, has_trace=True):
-    """人の確認が必要な理由を並べる。空なら確認不要"""
+def make_flags(peaks, slots, widths, p, has_trace=True, sub=()):
+    """人の確認が必要な理由を並べる。空なら確認不要。sub は、このファイルの確認チャネルのピーク"""
     if not has_trace:
         return ["波形なし"]
     if not peaks:
@@ -519,6 +578,8 @@ def make_flags(peaks, slots, widths, p, has_trace=True):
         slot = pk["slot"] - 1
         if slot < len(slots) and abs(pk["rt"] - slots[slot]["rt"]) > p["flag_rt"]:
             flags.append("RTのずれ")
+        if any(channel_match(pk, peaks, s, p) is False for s in sub):
+            flags.append("確認とRT不一致")
         if pk["sn"] < p["flag_sn"]:
             flags.append("低S/N")
         if pk["shape"] < p["flag_shape"]:

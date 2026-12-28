@@ -32,7 +32,17 @@ def test_flow(tmp_path):
     st = c.get("/api/state").json()
     assert len(st["files"]) == 7 and [f["name"] for f in st["files"] if f["error"]] == ["broken"]
     m = c.get("/api/molecule/4").json()
-    assert len(m["slots"]) == 2
+    # 2本のピークを持つ分子でも、取るのは1本だけ
+    assert len(m["slots"]) == 1 and len(m["slots"][0]["others"]) == 1 and all(len(f["peaks"]) <= 1 for f in m["files"])
+    # 手で広く選んでも1本だけで、1ファイルずつでも全ファイルでも同じピークになる
+    wide = {"mol": 4, "file": m["files"][1]["file"], "action": "redetect", "start": m["slots"][0]["rt"] - .2, "end": m["slots"][0]["rt"] + .4}
+    got = []
+    for every in (False, True):
+        assert c.post("/api/edit", json={**wide, "all_files": every}).status_code == 200
+        got.append(c.get("/api/molecule/4").json()["files"][1]["peaks"])
+        assert c.post("/api/undo", json={}).status_code == 200
+    assert len(got[0]) == 1 and got[0][0]["area"] == got[1][0]["area"] and abs(got[0][0]["rt"] - m["slots"][0]["rt"]) < .1
+    undone = len(c.get("/api/export/history.csv").text.strip().splitlines()) - 1
     auto = m["files"][1]["peaks"]
     other = m["files"][2]["peaks"]
     r = {"mol": 4, "file": m["files"][1]["file"], "action": "redetect", "start": auto[0]["start"], "end": auto[0]["end"], "user": "a"}
@@ -41,12 +51,12 @@ def test_flow(tmp_path):
     assert len(m["files"][1]["peaks"]) == 1 and m["files"][2]["peaks"] == other      # 他のファイルは変わらない
     # パラメーターを変えても、人の修正は残る
     p = c.get("/api/params").json()["values"]
-    assert c.post("/api/params", json={"values": {**p, "max_peaks": 1}}).status_code == 200
+    assert c.post("/api/params", json={"values": {**p, "min_sn": 6}}).status_code == 200
     wait()
     assert c.get("/api/molecule/4").json()["files"][1]["status"] == "manual"
     assert c.post("/api/undo", json={}).status_code == 200
     assert c.get("/api/molecule/4").json()["files"][1]["peaks"] == auto
-    assert len(c.get("/api/export/history.csv").text.strip().splitlines()) == 3
+    assert len(c.get("/api/export/history.csv").text.strip().splitlines()) == 3 + undone
     assert len(c.get("/api/export/areas.csv").text.strip().splitlines()) == 8
     # 新しく読み込んでも、前のデータは残る
     c.post("/api/demo"); wait()
@@ -168,9 +178,298 @@ def test_demo_examples_can_be_operated():
     assert [len(f["peaks"]) for f in get("Ex2")] == [1, 1, 1, 1, 0] * 4
     # 例3：近すぎる肩は1本のままで、印も付かない
     assert all(not f["peaks"][0].get("shoulder") for f in get("Ex3"))
-    # 例4：後ろの1本だけを、1回の操作で全ファイルに残せる
+    # 例5：高い方ではなく、確認チャネルとRTが合うピークを取り、印は付かない
+    assert all(abs(f["peaks"][0]["rt"] - 18.35) < .08 and len(f["peaks"]) == 1 and not f["flags"] for f in get("Ex5"))
+    # 例4：前の1本が選ばれている。1回の操作で、全ファイルを後ろの1本に切り替えられる
+    assert all(len(f["peaks"]) == 1 and abs(f["peaks"][0]["rt"] - 17.02) < .08 for f in get("Ex4"))
     assert redo("Ex4", 17.2, 17.55).json()["changed"] == 20
     assert all(abs(f["peaks"][0]["rt"] - 17.35) < .08 and len(f["peaks"]) == 1 for f in get("Ex4"))
+
+def test_sample_order(tmp_path):
+    """サンプルの順番は、一覧、波形、RT確認、CSVのすべてに効く"""
+    make_demo(tmp_path, 4, 3)
+    assert upload(tmp_path).status_code == 200
+    wait()
+    ids = [f["id"] for f in c.get("/api/state").json()["files"]]
+    new = [ids[2], ids[0], ids[3], ids[1]]
+    assert c.post("/api/order", json={"files": new}).status_code == 200
+    assert [f["id"] for f in c.get("/api/state").json()["files"]] == new
+    assert [f["file"] for f in c.get("/api/molecule/1").json()["files"]] == new
+    assert [f["file"] for f in c.get("/api/rtcheck/1").json()["files"]] == new
+    for kind in ("areas", "peaks"):
+        rows = c.get(f"/api/export/{kind}.csv").text.strip().splitlines()[1:]
+        assert list(dict.fromkeys(r.split(",")[0] for r in rows)) == ["Sample_003", "Sample_001", "Sample_004", "Sample_002"]
+    # 足りない、重なっている順番は受け付けない
+    assert c.post("/api/order", json={"files": new[:3]}).status_code == 400
+    assert c.post("/api/order", json={"files": new[:3] + new[:1]}).status_code == 400
+    # 読み込み直すと、元の順番に戻る
+    assert upload(tmp_path).status_code == 200
+    wait()
+    assert [f["name"] for f in c.get("/api/state").json()["files"]] == [f"Sample_{i:03d}" for i in range(1, 5)]
+
+def test_main_peak_matches_sub_channel(tmp_path):
+    """メインだけに出る妨害ピークではなく、確認チャネルとRTが合うピークを取る。面積はメインだけから出す"""
+    t = np.arange(4, 6, 1 / 60)
+    g = lambda h, c: h * np.exp(-0.5 * ((t - c) / .05) ** 2)
+    for i in range(6):
+        n = lambda k: 200 + np.random.default_rng([i, k]).normal(0, 60, len(t))
+        chroms = [(200, 100, t, g(3e4, 5) + g(1e4, 5.35) + n(0)), (200, 120, t, g(4e3, 5.35) + n(1))]
+        write_mzml(tmp_path / f"s{i}.mzML", chroms)
+    (tmp_path / "m.csv").write_text("name,q1,q3,rt,channel\nA,200,100,5.05,main\nA,200,120,5.05,sub\n")
+    assert upload(tmp_path, "m.csv").status_code == 200
+    wait()
+    m = c.get("/api/molecule/1").json()
+    assert len(m["slots"]) == 1 and abs(m["slots"][0]["rt"] - 5.35) < .02
+    for f in m["files"]:
+        assert len(f["peaks"]) == 1 and abs(f["peaks"][0]["area"] / (1e4 * .05 * np.sqrt(2 * np.pi) * 60) - 1) < .05 and not f["flags"]
+    r = c.get("/api/rtcheck/1").json()
+    assert all(abs(f["peaks"][0]["rt"] - f["subs"][0]) < .03 for f in r["files"])
+    # 人が妨害ピークの方を選ぶと、結果は人の指定どおりにし、RTが合わない印を付ける
+    e = {"mol": 1, "file": m["files"][0]["file"], "action": "redetect", "start": 4.8, "end": 5.17, "all_files": True}
+    assert c.post("/api/edit", json=e).status_code == 200
+    assert all(abs(f["peaks"][0]["rt"] - 5) < .02 and "確認とRT不一致" in f["flags"] for f in c.get("/api/molecule/1").json()["files"])
+
+def test_weak_sub_channel_changes_nothing(tmp_path):
+    """確認チャネルが弱くてピークが見えないときは、メインだけで決め、印も付けない"""
+    t = np.arange(4, 6, 1 / 60)
+    g = lambda h, c: h * np.exp(-0.5 * ((t - c) / .05) ** 2)
+    for i in range(4):
+        n = lambda k: 200 + np.random.default_rng([i, k]).normal(0, 60, len(t))
+        write_mzml(tmp_path / f"s{i}.mzML", [(200, 100, t, g(1e4, 5) + n(0)), (200, 120, t, g(60, 5) + n(1))])
+    (tmp_path / "m.csv").write_text("name,q1,q3,rt,channel\nA,200,100,5,main\nA,200,120,5,sub\n")
+    assert upload(tmp_path, "m.csv").status_code == 200
+    wait()
+    assert all(len(f["peaks"]) == 1 and not f["flags"] for f in c.get("/api/molecule/1").json()["files"])
+
+def test_rt_map(tmp_path):
+    """RT一覧：全分子×全サンプルの、共通RTからのずれ。横はサンプル順"""
+    t = np.arange(4, 6, 1 / 60)
+    g = lambda c: 1e4 * np.exp(-0.5 * ((t - c) / .05) ** 2)
+    shift = [0, .06, 0, -.04, 0]
+    for i, s in enumerate(shift):
+        n = lambda k: 200 + np.random.default_rng([i, k]).normal(0, 60, len(t))
+        # 分子Bは、最後のファイルにピークがない
+        write_mzml(tmp_path / f"s{i}.mzML", [(200, 100, t, g(5 + s) + n(0)), (300, 100, t, (g(5 + s) if i < 4 else 0) + n(1))])
+    (tmp_path / "m.csv").write_text("name,q1,q3,rt\nA,200,100,5\nB,300,100,5\n")
+    assert upload(tmp_path, "m.csv").status_code == 200
+    wait()
+    r = c.get("/api/rtmap").json()
+    assert [m["name"] for m in r["molecules"]] == ["A", "B"] and np.allclose(r["molecules"][0]["shift"], shift, atol=.01)
+    assert r["molecules"][1]["shift"][4] is None and np.allclose(r["molecules"][1]["shift"][:4], shift[:4], atol=.01)
+    ids = [f["id"] for f in r["files"]]
+    assert c.post("/api/order", json={"files": ids[::-1]}).status_code == 200
+    r2 = c.get("/api/rtmap").json()
+    assert [f["id"] for f in r2["files"]] == ids[::-1] and r2["molecules"][0]["shift"] == r["molecules"][0]["shift"][::-1]
+
+def test_molecule_list(tmp_path):
+    """分子リスト：登録RTとメインを、読み込んだデータの中だけで変えられる。変えた分子だけ検出し直す"""
+    t = np.arange(4, 6.5, 1 / 60)
+    g = lambda h, c: h * np.exp(-0.5 * ((t - c) / .05) ** 2)
+    for i in range(4):
+        n = lambda k: 200 + np.random.default_rng([i, k]).normal(0, 30, len(t))
+        # A：登録RTは4.9だが、本当のピークは5.7。範囲（±0.5分）の外にある。B：メインより確認チャネルが強い
+        write_mzml(tmp_path / f"s{i}.mzML", [(200, 100, t, g(1e4, 5.7) + n(0)), (300, 100, t, g(2e3, 5) + n(1)), (300, 120, t, g(1e4, 5) + n(2))])
+    (tmp_path / "m.csv").write_text("name,q1,q3,rt,channel\nA,200,100,4.9,main\nB,300,100,5,main\nB,300,120,5,sub\n")
+    assert upload(tmp_path, "m.csv").status_code == 200
+    wait()
+    mol = lambda i: c.get(f"/api/molecule/{i}").json()
+    row = lambda i: c.get("/api/molecules").json()["molecules"][i - 1]
+    true = lambda h: h * .05 * np.sqrt(2 * np.pi) * 60
+    send = lambda *ch: c.post("/api/molecules", json={"changes": list(ch)})
+    assert all(not f["peaks"] for f in mol(1)["files"])
+    old_b = mol(2)
+    # 登録RTを直すと、見つかる。他の分子は変わらない
+    assert send({"id": 1, "rt": 5.7}).status_code == 200
+    wait()
+    assert all(abs(f["peaks"][0]["area"] / true(1e4) - 1) < .03 for f in mol(1)["files"]) and mol(2) == old_b
+    assert row(1)["rt"] == 5.7 and row(1)["original"]["rt"] == 4.9 and row(1)["changed"] and not row(2)["changed"]
+    # RT一覧のずれの割合は、登録RTが基準
+    m = c.get("/api/rtmap").json()["molecules"][0]
+    assert m["registered"] == 5.7 and np.abs(np.array(m["shift"]) + m["rt"] - 5.7).max() < .02
+    # メインを切り替えると、面積は新しいメインから出る。前のメインは確認チャネルになる
+    ids = [f["file"] for f in old_b["files"]]
+    assert c.post("/api/edit", json={"mol": 2, "file": ids[0], "action": "exact", "start": 4.8, "end": 5.2}).status_code == 200
+    assert send({"id": 2, "main": [300, 120]}).status_code == 200
+    wait()
+    b = mol(2)
+    assert (b["q3"], b["subs"]) == (120, [[300, 100]])
+    assert all(f["status"] == "auto" and abs(f["peaks"][0]["area"] / true(1e4) - 1) < .03 for f in b["files"])
+    assert [f["subs"][0]["y"] for f in b["files"]] == [f["y"] for f in old_b["files"]]
+    # 前のメインでの修正は履歴に残るが、「元に戻す」で面積が混ざることはない
+    assert "幅のまま積分" in c.get("/api/export/history.csv").text
+    assert c.post("/api/undo", json={}).status_code == 400
+    # 分子リストの出力に、今の値と元の値が両方残る
+    text = c.get("/api/export/molecules.csv").text.lstrip("\ufeff").splitlines()
+    assert text[1].split(",")[:4] == ["A", "200.0", "100.0", "5.7"] and "4.9" in text[1]
+    # 元に戻せる
+    assert send({"id": 1, "rt": 4.9}, {"id": 2, "main": [300, 100]}).status_code == 200
+    wait()
+    assert mol(2) == old_b and not row(1)["changed"] and not row(2)["changed"]
+    # おかしな値は受け付けず、何も変えない
+    for bad in ({"id": 1, "rt": 50}, {"id": 1, "main": [300, 120]}, {"id": 99, "rt": 5}):
+        assert send(bad).status_code == 400
+    assert row(1)["rt"] == 4.9
+    # 読み込み直すと、CSVの値に戻る
+    assert send({"id": 1, "rt": 5.7}).status_code == 200
+    wait()
+    assert upload(tmp_path, "m.csv").status_code == 200
+    wait()
+    assert row(1)["rt"] == 4.9 and not row(1)["changed"]
+
+def test_molecule_list_isomers(tmp_path):
+    """同じQ1/Q3の異性体は、登録RTを変えると、探す範囲の境目も決め直す"""
+    t = np.arange(4, 6, 1 / 60)
+    g = lambda c: 1e4 * np.exp(-0.5 * ((t - c) / .04) ** 2)
+    for i in range(3):
+        write_mzml(tmp_path / f"s{i}.mzML", [(200, 100, t, g(4.8) + g(5.2) + 200 + np.random.default_rng(i).normal(0, 30, len(t)))])
+    (tmp_path / "m.csv").write_text("name,q1,q3,rt\nA,200,100,4.8\nB,200,100,4.95\n")
+    assert upload(tmp_path, "m.csv").status_code == 200
+    wait()
+    assert c.post("/api/molecules", json={"changes": [{"id": 2, "rt": 5.2}]}).status_code == 200
+    wait()
+    a, b = (c.get(f"/api/molecule/{i}").json() for i in (1, 2))
+    assert abs(a["range"][1] - 5) < 1e-6 and abs(b["range"][0] - 5) < 1e-6
+    assert abs(a["slots"][0]["rt"] - 4.8) < .02 and abs(b["slots"][0]["rt"] - 5.2) < .02
+
+def test_rt_correction(tmp_path):
+    """RT補正：時間によって違うずれを見積もり、ずれたサンプルのピークも正しく取る。オフに戻せば元の結果になる"""
+    rng, nf, rts = np.random.default_rng(3), 8, np.linspace(2, 18, 24)
+    bend = np.linspace(-1, 1, nf)
+    true = np.array([[rt + .28 * b * (rt - 2) / 16 for b in bend] for rt in rts])      # 遅いRTほど大きくずれる
+    for j in range(nf):
+        chroms = []
+        for i, rt in enumerate(rts):
+            t = np.arange(rt - 1, rt + 1, 1 / 60)
+            chroms.append((200 + 10 * i, 100, t, 1e4 * np.exp(-0.5 * ((t - true[i, j]) / .04) ** 2) + 300 + rng.normal(0, 60, len(t))))
+        write_mzml(tmp_path / f"s{j}.mzML", chroms)
+    (tmp_path / "m.csv").write_text("name,q1,q3,rt\n" + "".join(f"M{i},{200 + 10 * i},100,{rt}\n" for i, rt in enumerate(rts)))
+    assert upload(tmp_path, "m.csv").status_code == 200
+    wait()
+    def look():
+        out = []
+        for i in range(len(rts)):
+            m = c.get(f"/api/molecule/{i + 1}").json()
+            out.append((m["slots"], [(f["peaks"], f["status"], f["flags"]) for f in m["files"]]))
+        return out
+    def wrong(res):
+        return sum(len(f[0]) != 1 or abs(f[0][0]["rt"] - true[i, j]) > .03 for i, r in enumerate(res) for j, f in enumerate(r[1]))
+    off = look()
+    assert not c.get("/api/state").json()["rt_correct"]["on"] and wrong(off) > 20
+    # 1件だけ人が直しておく
+    ids = [f["id"] for f in c.get("/api/state").json()["files"]]
+    assert c.post("/api/edit", json={"mol": 1, "file": ids[0], "action": "none"}).status_code == 200
+    assert c.post("/api/rtcorrect", json={"on": True}).status_code == 200
+    wait()
+    on = look()
+    assert on[0][1][0][:2] == ([], "none")                 # 人の修正は残る
+    on[0][1][0] = off[0][1][0]
+    assert wrong(on) == 0
+    area = [f[0][0]["area"] / (1e4 * .04 * np.sqrt(2 * np.pi) * 60) - 1 for r in on for f in r[1]]
+    assert np.abs(area).max() < .05                          # 面積は元の波形から出る
+    assert not any("RTのずれ" in f[2] for r in on for f in r[1])
+    s = c.get("/api/state").json()["rt_correct"]
+    assert s["on"] and s["corrected"] == nf
+    m = c.get("/api/rtmap").json()["molecules"][-1]
+    assert np.allclose(np.array(m["shift"]) - np.median(m["shift"]), .28 * bend, atol=.02) and np.abs(m["rest"]).max() < .02
+    # 全ファイルの再検出：クリックしたサンプルの幅を、他のサンプルではずれの分だけ動かして使う
+    last = len(rts)
+    e = {"mol": last, "file": ids[0], "action": "redetect", "start": true[-1, 0] - .15, "end": true[-1, 0] + .15, "all_files": True}
+    before = look()
+    for action in ("redetect", "exact"):
+        assert c.post("/api/edit", json={**e, "action": action}).json()["changed"] == nf
+        assert all(abs(f[0][0]["rt"] - true[-1, j]) < .03 for j, f in enumerate(look()[-1][1]))
+        assert c.post("/api/undo", json={}).status_code == 200
+        assert look() == before
+    assert c.post("/api/undo", json={}).status_code == 200
+    # オフに戻すと、元の結果に戻る
+    assert c.post("/api/rtcorrect", json={"on": False}).status_code == 200
+    wait()
+    assert look() == off
+
+def test_bulk_edit_survives_correction(tmp_path):
+    """全ファイルで別のピークに切り替えた分子は、RT補正を切り替えても、共通RTも印もそのまま"""
+    c.post("/api/demo"); wait()
+    i = next(m["id"] for m in c.get("/api/state").json()["molecules"] if m["name"].startswith("Ex4"))
+    look = lambda: (lambda m: (round(m["slots"][0]["rt"], 1), [(f["peaks"], f["status"], f["flags"]) for f in m["files"]]))(c.get(f"/api/molecule/{i}").json())
+    first = c.get(f"/api/molecule/{i}").json()["files"][0]["file"]
+    assert c.post("/api/edit", json={"mol": i, "file": first, "action": "redetect", "start": 17.2, "end": 17.55, "all_files": True}).json()["changed"] == 20
+    before = look()
+    for on in (True, False):
+        assert c.post("/api/rtcorrect", json={"on": on}).status_code == 200
+        wait()
+        assert look() == before
+
+def test_rt_correction_needs_enough_molecules(tmp_path):
+    """目印が足りないときは補正せず、オンにしても結果を変えない"""
+    make_demo(tmp_path, 4, 5)
+    lines = [l for l in (tmp_path / "molecules.csv").read_text().splitlines() if not l.startswith("Ex")]
+    (tmp_path / "few.csv").write_text("\n".join(lines))
+    assert upload(tmp_path, "few.csv").status_code == 200
+    wait()
+    look = lambda: [c.get(f"/api/molecule/{i}").json() for i in range(1, 6)]
+    before = look()
+    assert c.post("/api/rtcorrect", json={"on": True}).status_code == 200
+    wait()
+    assert c.get("/api/state").json()["rt_correct"]["corrected"] == 0 and look() == before
+
+def everything():
+    """画面と出力に出るものを全部集める（保存したファイルを開いて、同じ状態に戻るかを比べるため）"""
+    s = c.get("/api/state").json()
+    s.pop("job"), s.pop("project")
+    mols = [c.get(f"/api/molecule/{m['id']}").json() for m in s["molecules"]]
+    out = [c.get(f"/api/export/{k}.csv").text for k in ("areas", "ratios", "peaks", "history", "params", "molecules")]
+    return s, mols, out, c.get("/api/rtmap").json()
+
+def open_project(data, name="work.mrm"):
+    return c.post("/api/project/open", files={"file": (name, data)})
+
+def test_save_and_open_project(tmp_path):
+    """作業の途中をファイルに保存し、別のデータを読み込んだ後でも、開けば続きから始められる"""
+    c.post("/api/demo"); wait()
+    ids = [f["id"] for f in c.get("/api/state").json()["files"]]
+    # いろいろな変更をしておく：修正、承認、サンプル順、パラメーター、分子リスト、RT補正
+    assert c.post("/api/rtcorrect", json={"on": True}).status_code == 200; wait()
+    assert c.post("/api/molecules", json={"changes": [{"id": 2, "rt": 2.05}, {"id": 3, "main": [187.42, 105.1]}]}).status_code == 200; wait()
+    assert c.post("/api/order", json={"files": ids[::-1]}).status_code == 200
+    p = c.get("/api/params").json()["values"]
+    assert c.post("/api/params", json={"values": {**p, "min_sn": 6}, "mol": 5}).status_code == 200
+    for action in ("none", "approve"):
+        assert c.post("/api/edit", json={"mol": 7 if action == "approve" else 4, "file": ids[0], "action": action, "user": "y"}).status_code == 200
+    before = everything()
+    r = c.get("/api/project/save", params={"name": "実験 1/2"})
+    assert r.status_code == 200 and r.content[:15] == b"SQLite format 3" and ".mrm" in r.headers["content-disposition"]
+    assert everything() == before                        # 保存しても、今の作業は変わらない
+    # 別のデータを読み込んでから、保存したファイルを開く
+    make_demo(tmp_path, 3, 3)
+    assert upload(tmp_path).status_code == 200; wait()
+    assert everything() != before
+    olds = len(list((db.DATA / "old").glob("*.db")))
+    assert open_project(r.content, "実験1.mrm").status_code == 200
+    assert everything() == before and c.get("/api/state").json()["project"]["name"] == "実験1"
+    assert len(list((db.DATA / "old").glob("*.db"))) == olds + 1      # 開く前の作業も残る
+    # 続きの作業ができる：前の修正を元に戻す、もう一度保存する
+    assert c.post("/api/undo", json={}).status_code == 200
+    assert c.get("/api/project/save").status_code == 200
+
+def test_open_rejects_wrong_files(tmp_path):
+    """違うファイルや壊れたファイルは開かず、今の作業も変えない"""
+    import sqlite3
+    make_demo(tmp_path, 2, 2)
+    assert upload(tmp_path).status_code == 200; wait()
+    before = everything()
+    good = c.get("/api/project/save").content
+    def changed(sql):
+        f = tmp_path / "x.db"
+        f.write_bytes(good)
+        con = sqlite3.connect(f); con.executescript(sql); con.commit(); con.close()
+        return f.read_bytes()
+    bad = [b"", b"name,q1,q3,rt\n", good[: len(good) // 2], changed("DROP TABLE results"), changed("UPDATE molecules SET q1='<b>x</b>'"),
+           changed("""UPDATE molecules SET subs='[["<b>",1]]'"""), changed("CREATE TRIGGER t AFTER INSERT ON edits BEGIN DELETE FROM results; END")]
+    for b in bad:
+        r = open_project(b)
+        assert r.status_code == 400 and r.json()["detail"]
+    assert everything() == before
+    assert open_project(good).status_code == 200 and everything() == before
 
 def test_other_sites_cannot_change_data():
     assert c.post("/api/demo", headers={"Origin": "https://example.com"}).status_code == 403

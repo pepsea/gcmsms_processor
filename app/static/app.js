@@ -31,7 +31,7 @@ const shown = () => st.molecules.filter(m => m.name.toLowerCase().includes($("se
 function drawList() {
   $("mols").innerHTML = shown().map(m => `<li data-id="${m.id}" class="${m.id === molId ? "on" : ""}" title="${esc(m.name)}  Q1 ${m.q1} / Q3 ${m.q3}"><span>${esc(m.name)}${m.own ? " *" : ""}</span><span class="n">${m.todo || ""}</span></li>`).join("");
   const n = st.molecules.reduce((a, m) => a + m.todo, 0);
-  $("summary").textContent = `${st.molecules.length}分子 × ${st.files.length}ファイル / 要確認 ${n}`;
+  $("summary").textContent = `${st.molecules.length}分子 × ${st.files.length}ファイル / 要確認 ${n}${st.rt_correct?.on ? " / RT補正オン" : ""}${st.project?.name ? " / " + st.project.name : ""}`;
 }
 $("mols").onclick = e => { const li = e.target.closest("li"); if (li) openMol(+li.dataset.id); };
 $("search").oninput = $("todoOnly").onchange = drawList;
@@ -95,7 +95,7 @@ function area(g, s, t, y, pk, color) {
 function plot(c, f, ym, big) {
   const [g, w, h] = setup(c), xr = xRange([f]), subs = subLines(f, xr), s = axes(g, w, h, xr, (ym || yMax([f, ...subs], xr)) * 1.05, big);
   c.scale = s;
-  mol.slots.forEach(k => { g.setLineDash([3, 3]); g.strokeStyle = "#aab6c5"; g.beginPath(); g.moveTo(s.x(k.rt), s.T); g.lineTo(s.x(k.rt), h - s.B); g.stroke(); g.setLineDash([]); });
+  mol.slots.forEach(k => { const x = s.x(k.rt + (f.shift || 0)); g.setLineDash([3, 3]); g.strokeStyle = "#aab6c5"; g.beginPath(); g.moveTo(x, s.T); g.lineTo(x, h - s.B); g.stroke(); g.setLineDash([]); });
   drawSubs(g, s, subs, big ? 1.4 : 1);
   f.peaks.forEach(p => area(g, s, f.t, f.y, p, FILL[(p.slot - 1) % 3]));
   line(g, s, f.t, f.y, NAVY, big ? 1.6 : 1.1);
@@ -119,11 +119,11 @@ function setMode(m) {
   render(true);
 }
 function render(top) {
-  if (!st.files.length) { $("title").textContent = $("help").textContent = ""; $("view").innerHTML = '<div class="empty">「ファイルを読み込む」から、波形データと分子リストを選んでください。<br>練習用データでも試せます。</div>'; return; }
+  if (!st.files.length) { $("title").textContent = $("help").textContent = ""; $("view").innerHTML = '<div class="empty">「クロマトグラム読み込み」から、波形データと分子リストを選んでください。練習用データでも試せます。<br>前に保存した作業は、「ファイル」から開けます。</div>'; return; }
   if (mode === "all") return drawAll();
   if (!mol) return;
   $("subTool").hidden = !mol.subs.length;
-  $("title").innerHTML = `${esc(mol.name)}<small>${mol.subs.length ? "メイン " : ""}Q1 ${mol.q1} / Q3 ${mol.q3}　登録RT ${mol.rt}　共通RT ${mol.slots.map(s => s.rt.toFixed(2)).join("、") || "なし"}${mol.subs.map((u, i) => `　<i class="key" style="background:${SUB[i % SUB.length]}"></i>確認 ${u[0]} / ${u[1]}`).join("")}</small>`;
+  $("title").innerHTML = `${esc(mol.name)}<small>${mol.subs.length ? "メイン " : ""}Q1 ${mol.q1} / Q3 ${mol.q3}　登録RT ${mol.rt}　共通RT ${mol.slots.map(s => s.rt.toFixed(2) + (s.others?.length ? `（選ばなかった候補 ${s.others.map(r => r.toFixed(2)).join("、")}）` : "")).join("、") || "なし"}${mol.subs.map((u, i) => `　<i class="key" style="background:${SUB[i % SUB.length]}"></i>確認 ${u[0]} / ${u[1]}`).join("")}</small>`;
   mode === "grid" ? drawGrid(top) : drawOverlay();
 }
 function drawGrid(top) {
@@ -265,9 +265,221 @@ document.querySelectorAll("#modes button").forEach(b => b.onclick = () => { if (
 document.querySelectorAll("#clickMode button").forEach(b => b.onclick = () => { clickMode = b.dataset.c; document.querySelectorAll("#clickMode button").forEach(x => x.classList.toggle("on", x === b)); });
 document.querySelectorAll("#scopeMode button").forEach(b => b.onclick = () => { allFiles = b.dataset.s === "all"; document.querySelectorAll("#scopeMode button").forEach(x => x.classList.toggle("on", x === b)); render(); });
 ["cols", "order", "subMode", "sameY", "fullX", "fileSel", "norm"].forEach(i => $(i).onchange = e => { render(); e.target.blur(); });
-let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { render(); if (bigOpen) drawBig(); }, 120); });
+let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { render(); if (bigOpen) drawBig(); if ($("dlgRt").open) drawRt(); if ($("dlgMap").open) drawMap(); }, 120); });
 $("user").value = localStorage.getItem("mrm_user") || ""; $("user").onchange = () => localStorage.setItem("mrm_user", $("user").value);
 document.addEventListener("click", e => { if (!e.target.closest("#exp") || e.target.closest(".menu a")) $("exp").open = false; });
+
+// ---- サンプル順 ----
+let orderIds = [];
+function drawOrder() {
+  const name = Object.fromEntries(st.files.map(f => [f.id, f.name]));
+  $("orderList").innerHTML = orderIds.map((id, i) => `<li draggable="true" data-i="${i}"><input type="number" min="1" max="${orderIds.length}" value="${i + 1}" aria-label="${esc(name[id])} の順番"><span>${esc(name[id])}</span></li>`).join("");
+}
+function moveOrder(from, to) { const y = $("orderList").scrollTop; orderIds.splice(to, 0, ...orderIds.splice(from, 1)); drawOrder(); $("orderList").scrollTop = y; }
+$("btnOrder").onclick = () => {
+  if (!st.files.length) return toast("先にクロマトグラムを読み込むか、ファイルを開いてください", true);
+  orderIds = st.files.map(f => f.id); drawOrder(); $("dlgOrder").showModal();
+};
+$("oName").onclick = () => { const n = Object.fromEntries(st.files.map(f => [f.id, f.name])); orderIds.sort((a, b) => n[a].localeCompare(n[b], "ja", {numeric: true})); drawOrder(); };
+$("oRead").onclick = () => { orderIds.sort((a, b) => a - b); drawOrder(); };
+$("oRev").onclick = () => { orderIds.reverse(); drawOrder(); };
+$("oClose").onclick = () => $("dlgOrder").close();
+$("oSave").onclick = guard(async () => {
+  await api("/api/order", {files: orderIds}); $("dlgOrder").close();
+  await loadState(); if (molId) await openMol(molId, true); toast("サンプル順を変えました");
+});
+$("orderList").onchange = e => { const n = Math.round(+e.target.value), i = +e.target.closest("li").dataset.i; if (n) moveOrder(i, Math.min(orderIds.length, Math.max(1, n)) - 1); else drawOrder(); };
+let dragFrom = null;
+const overLi = e => e.target.closest("#orderList li");
+$("orderList").ondragstart = e => { dragFrom = +overLi(e).dataset.i; overLi(e).classList.add("drag"); e.dataTransfer.effectAllowed = "move"; };
+$("orderList").ondragover = e => { if (dragFrom === null) return; e.preventDefault(); document.querySelectorAll("#orderList .to").forEach(x => x.classList.remove("to")); overLi(e)?.classList.add("to"); };
+$("orderList").ondrop = e => { e.preventDefault(); const li = overLi(e); if (li && dragFrom !== null) { const to = +li.dataset.i; moveOrder(dragFrom, to > dragFrom ? to - 1 : to); } dragFrom = null; };
+$("orderList").ondragend = () => { dragFrom = null; drawOrder(); };
+
+// ---- RT確認：全サンプルのRTのずれ（折れ線）と面積（棒） ----
+const SLOT = [NAVY, "#9b783c", "#50826e"], AREA = ["#5b7ba3", "#b59a6a", "#7fa594"];
+let rtData = null;
+$("btnRt").onclick = guard(async () => {
+  if (!molId) return toast("先に分子を選んでください", true);
+  rtData = await api("/api/rtcheck/" + molId); $("dlgRt").append($("tip")); $("dlgRt").showModal(); drawRt();
+});
+$("rtClose").onclick = () => $("dlgRt").close();
+$("dlgRt").onclose = () => { tip(); document.body.append($("tip")); };      // 吹き出しは、開いている画面の中に置かないと裏に隠れる
+function drawRt() {
+  const d = rtData, fs = d.files, n = fs.length, nums = [...new Set(fs.flatMap(f => f.peaks.map(p => p.slot)))].sort();
+  const base = k => d.slots[k - 1]?.rt ?? d.rt;                 // ずれの基準は共通RT。なければ登録RT
+  const lines = nums.map(k => ({label: "メイン" + (nums.length > 1 ? " P" + k : ""), color: SLOT[(k - 1) % 3], v: fs.map(f => f.peaks.find(p => p.slot === k)?.rt), base: base(k)}))
+    .concat(d.subs.map((u, i) => ({label: `確認 ${u[0]} / ${u[1]}`, color: SUB[i % SUB.length], dash: true, v: fs.map(f => f.subs[i]), base: base(d.main)})));
+  lines.forEach(l => l.v = l.v.map(r => r == null ? null : r - l.base));
+  // RT補正がオンなら、補正後の残りも並べる。赤い印は残りの大きさで決める
+  lines.forEach(l => l.over = l.v.map((v, i) => v !== null && Math.abs(v - fs[i].shift) > d.limit));
+  if (d.correct) { const m = lines.find(l => !l.dash && l.base === base(d.main)) || lines[0]; if (m) { m.label += "（補正前）"; lines.push({label: "補正後の残り", color: "#50826e", rest: true, v: m.v.map((v, i) => v === null ? null : v - fs[i].shift), over: m.over}); } }
+  $("rtTitle").textContent = d.name;
+  $("rtLegend").innerHTML = lines.map(l => `<span><i class="key" style="border-color:${l.color};border-top-style:${l.dash ? "dashed" : "solid"}"></i>${esc(l.label)}</span>`).join("");
+  const main = lines.filter(l => d.correct ? l.rest : !l.dash).flatMap(l => l.v.map((v, i) => [v, i])).filter(x => x[0] !== null), far = main.reduce((a, b) => !a || Math.abs(b[0]) > Math.abs(a[0]) ? b : a, null);
+  const sign = v => (v < 0 ? "−" : "+") + Math.abs(v).toFixed(3);
+  $("rtNote").textContent = `ずれの基準：${d.slots.length ? "共通RT " + d.slots.map(s => s.rt.toFixed(3)).join("、") : "登録RT " + d.rt} 分。` + (far ? `${d.correct ? "補正後に残った" : ""}最大のずれは ${sign(far[0])} 分（${fs[far[1]].name}）。±${d.limit} 分を超えた点は赤で示します。` : "ピークがありません。");
+  const L = 74, R = 10, every = Math.ceil(n / Math.max(1, Math.floor(($("rtBar").clientWidth - L - R) / 15)));
+  const X = (w, i) => L + (i + .5) * (w - L - R) / n;
+  const frame = (c, T, B, lo, hi, title, form) => {
+    const [g, w, h] = setup(c), Y = v => h - B - (v - lo) / (hi - lo) * (h - T - B), raw = (hi - lo) / 5, p = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 5, 10].map(k => k * p).find(k => k >= raw);
+    g.font = "11px system-ui"; g.textAlign = "right"; g.lineWidth = 1;
+    for (let k = Math.ceil(lo / step); k * step <= hi + 1e-12; k++) { const v = k * step; g.strokeStyle = k ? "#e6eaef" : "#8a94a0"; g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(w - R, Y(v)); g.stroke(); g.fillStyle = "#566273"; g.fillText(form(v, step), L - 6, Y(v) + 4); }
+    g.save(); g.translate(13, T + (h - T - B) / 2); g.rotate(-Math.PI / 2); g.textAlign = "center"; g.fillStyle = "#222b36"; g.font = "12px system-ui"; g.fillText(title, 0, 0); g.restore();
+    return [g, w, h, Y];
+  };
+  // 上：RTのずれ
+  const all = lines.flatMap(l => l.v).filter(v => v !== null), m = Math.max(.02, ...all.map(Math.abs)) * 1.15;
+  {
+    const [g, w, , Y] = frame($("rtLine"), 10, 12, -m, m, "RT shift (min)", (v, s) => v.toFixed(s < .01 ? 3 : 2));
+    if (d.limit <= m) { g.setLineDash([2, 4]); g.strokeStyle = RED; [d.limit, -d.limit].forEach(v => { g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(w - R, Y(v)); g.stroke(); }); }
+    [...lines].reverse().forEach(l => {
+      g.strokeStyle = l.color; g.lineWidth = 1.6; g.setLineDash(l.dash ? [5, 4] : []); g.beginPath(); let pen = false;
+      l.v.forEach((v, i) => { if (v === null) { pen = false; return; } g[pen ? "lineTo" : "moveTo"](X(w, i), Y(v)); pen = true; }); g.stroke(); g.setLineDash([]);
+      l.v.forEach((v, i) => { if (v === null) return; g.fillStyle = l.over[i] ? RED : l.color; g.beginPath(); g.arc(X(w, i), Y(v), l.dash ? 2 : 3, 0, 7); g.fill(); });
+    });
+  }
+  // 下：面積
+  const top = Math.max(1e-9, ...fs.flatMap(f => f.peaks.map(p => p.area))), low = Math.min(0, ...fs.flatMap(f => f.peaks.map(p => p.area)));
+  {
+    const [g, w, h, Y] = frame($("rtBar"), 8, 92, low, top * 1.06, "Peak area", v => Math.abs(v) >= 1e5 ? v.toExponential(1) : String(+v.toPrecision(3)));
+    const slot = (w - L - R) / n, bw = Math.min(34, slot * .76) / Math.max(1, nums.length);
+    fs.forEach((f, i) => {
+      f.peaks.forEach(p => { const k = nums.indexOf(p.slot); g.fillStyle = AREA[(p.slot - 1) % 3]; g.fillRect(X(w, i) + (k - nums.length / 2) * bw, Math.min(Y(p.area), Y(0)), Math.max(1, bw - 1), Math.abs(Y(p.area) - Y(0))); });
+      if (i % every) return;
+      g.save(); g.translate(X(w, i) + 4, h - 86); g.rotate(-Math.PI / 2); g.textAlign = "right"; g.font = "11px system-ui"; g.fillStyle = "#566273"; g.fillText(f.name.length > 14 ? "…" + f.name.slice(-13) : f.name, 0, 0); g.restore();
+    });
+  }
+  [$("rtLine"), $("rtBar")].forEach(c => {
+    c.onmousemove = e => {
+      const r = c.getBoundingClientRect(), i = Math.floor((e.clientX - r.left - L) / (r.width - L - R) * n), f = fs[i];
+      tip(e, f && `${f.name}　` + (f.peaks.map(p => `${nums.length > 1 ? "P" + p.slot + " " : ""}RT ${p.rt.toFixed(3)}（${sign(p.rt - base(p.slot))}） 面積 ${fmt(p.area)}`).join(" / ") || "ピークなし") + f.subs.map(v => v == null ? "　確認：ピークなし" : `　確認 RT ${v.toFixed(3)}`).join(""));
+    };
+    c.onmouseleave = () => tip();
+  });
+}
+
+// ---- 分子リスト：登録RTとメインを、読み込んだデータの中だけで変える ----
+let listRows = [], listEdits = {};
+const listNow = m => ({rt: listEdits[m.id]?.rt ?? m.rt, main: listEdits[m.id]?.main ?? m.main});
+const sameCh = (a, b) => a[0] === b[0] && a[1] === b[1];
+const listDirty = () => listRows.filter(m => { const n = listNow(m); return n.rt !== m.rt || !sameCh(n.main, m.main); });
+const openList = guard(async () => {
+  if (!st.molecules.length) return toast("先にクロマトグラムを読み込むか、ファイルを開いてください", true);
+  listRows = (await api("/api/molecules")).molecules; listEdits = {}; drawListTable(); if (!$("dlgList").open) $("dlgList").showModal();
+});
+$("btnList").onclick = openList;
+$("mapList").onclick = () => { $("dlgMap").close(); $("listSort").value = "gap"; openList(); };
+$("listClose").onclick = () => $("dlgList").close();
+function drawListTable() {
+  const gap = m => m.common === null ? null : m.common - listNow(m).rt, q = $("listFind").value.trim().toLowerCase();
+  let rows = listRows.filter(m => m.name.toLowerCase().includes(q) && (!$("listChanged").checked || m.changed || listDirty().includes(m)));
+  if ($("listSort").value === "gap") rows = [...rows].sort((a, b) => Math.abs((b.common ?? b.rt) / b.rt - 1) - Math.abs((a.common ?? a.rt) / a.rt - 1));
+  $("listTable").tBodies[0].innerHTML = rows.map(m => {
+    const n = listNow(m), g = gap(m), chs = [m.main, ...m.subs], o = m.original;
+    return `<tr data-id="${m.id}" class="${listDirty().includes(m) ? "mod" : ""}"><td><a title="波形を開く">${esc(m.name)}</a>${m.changed ? "<small>変更あり</small>" : ""}</td>` +
+      `<td>${chs.length > 1 ? `<select>${chs.map((c, i) => `<option value="${i}"${sameCh(c, n.main) ? " selected" : ""}>${c[0]} / ${c[1]}`).join("")}</select>` : `${m.main[0]} / ${m.main[1]}`}${sameCh(o.main, n.main) ? "" : `<small>元 ${o.main[0]} / ${o.main[1]}</small>`}</td>` +
+      `<td><input type="number" step="0.01" value="${n.rt}" aria-label="${esc(m.name)} の登録RT">${o.rt === n.rt ? "" : `<small>元 ${o.rt}</small>`}</td><td>${m.common === null ? "なし" : m.common.toFixed(3)}</td>` +
+      `<td class="${g !== null && Math.abs(g) > .1 ? "far" : ""}">${g === null ? "" : `${signed(g)} 分（${signed2(g / n.rt * 100, true)}%）`}</td><td>${m.found} / ${st.files.length}</td>` +
+      `<td><button data-a="fit"${m.common === null ? " disabled" : ""}>共通RTにする</button> <button data-a="back"${o.rt === n.rt && sameCh(o.main, n.main) ? " disabled" : ""}>元の値</button></td></tr>`;
+  }).join("");
+  const dirty = listDirty(), lost = dirty.filter(m => !sameCh(listNow(m).main, m.main)).reduce((a, m) => a + m.fixed, 0);
+  $("listSave").disabled = !dirty.length; $("listNote").className = "note" + (lost ? " err" : "");
+  $("listNote").textContent = (dirty.length ? `まだ保存していない変更：${dirty.length}分子。` : "登録RTの欄か、メインの欄を変えてください。") + (lost ? `メインを変える分子では、人が直した結果 ${lost} 件が自動検出に戻ります（履歴には残ります）。` : "");
+}
+["listFind", "listSort", "listChanged"].forEach(i => $(i).oninput = drawListTable);
+const listRow = e => listRows.find(m => m.id === +e.target.closest("tr")?.dataset.id);
+$("listTable").onchange = e => {
+  const m = listRow(e); if (!m) return; const n = listNow(m), y = $("listScroll").scrollTop;
+  if (e.target.tagName === "SELECT") n.main = [m.main, ...m.subs][+e.target.value]; else if (+e.target.value > 0) n.rt = +e.target.value;
+  listEdits[m.id] = n; drawListTable(); $("listScroll").scrollTop = y;
+};
+$("listTable").onclick = guard(async e => {
+  const m = listRow(e); if (!m) return; const y = $("listScroll").scrollTop;
+  if (e.target.tagName === "A") { $("dlgList").close(); return openMol(m.id); }
+  if (e.target.dataset.a === "fit") listEdits[m.id] = {...listNow(m), rt: +m.common.toFixed(3)};
+  else if (e.target.dataset.a === "back") listEdits[m.id] = {...m.original};
+  else return;
+  drawListTable(); $("listScroll").scrollTop = y;
+});
+$("listSave").onclick = async () => {
+  const changes = listDirty().map(m => ({id: m.id, ...listNow(m)}));
+  try { await api("/api/molecules", {changes}); } catch (x) { $("listNote").className = "note err"; $("listNote").textContent = x.message; return; }
+  $("dlgList").close(); await guard(waitJob)(false); await openList(); toast(`${changes.length}分子を変更しました`);
+};
+
+// ---- RT一覧：全分子（縦）×全サンプル（横）のずれを色で示す ----
+let mapData = null, mapRows = [], mapGeo = null;
+$("btnMap").onclick = guard(async () => {
+  if (!st.molecules.length) return toast("先にクロマトグラムを読み込むか、ファイルを開いてください", true);
+  mapData = await api("/api/rtmap"); $("mapCorrect").checked = mapData.correct; $("mapShowTool").hidden = !mapData.correct; $("dlgMap").append($("tip")); $("dlgMap").showModal(); drawMap();
+});
+$("mapClose").onclick = () => $("dlgMap").close();
+$("dlgMap").onclose = () => { tip(); document.body.append($("tip")); };
+$("mapCorrect").onchange = guard(async e => {
+  const on = e.target.checked; $("dlgMap").close();
+  await api("/api/rtcorrect", {on}); await waitJob(false); $("mapShow").value = "rest"; await $("btnMap").onclick();
+  const c = st.rt_correct; toast(!on ? "RT補正をオフにしました" : c.corrected ? `RT補正をオンにしました（${st.files.length}サンプル中 ${c.corrected} を補正）` : `目印になるピークが足りないため、補正していません（1サンプルに${c.need}個以上必要）`, on && !c.corrected);
+});
+$("mapKind").onchange = () => { $("mapScale").value = "0"; drawMap(); };
+["mapShow", "mapSort", "mapScale", "mapFit"].forEach(i => $(i).onchange = () => drawMap());
+const median = a => { const s = [...a].sort((x, y) => x - y), n = s.length; return n ? (s[(n - 1) >> 1] + s[n >> 1]) / 2 : null; };
+const signed2 = (v, reg) => (v < 0 ? "−" : "+") + Math.abs(v).toFixed(reg ? 2 : 3);
+const signed = v => (v < 0 ? "−" : "+") + Math.abs(v).toFixed(3);
+// 早いほど青、遅いほど赤、ずれなしは白、ピークなしは灰色
+const shiftColor = (v, m) => { if (v === null) return "#cfd4da"; const k = Math.min(1, Math.abs(v) / m), to = v < 0 ? [38, 84, 140] : [158, 48, 48]; return `rgb(${to.map(c => Math.round(250 + (c - 250) * k)).join()})`; };
+function drawMap() {
+  const kind = mapData.correct ? $("mapShow").value : "shift";
+  // 色は、登録RTからのずれの割合（%）か、共通RTからのずれ（分）
+  const reg = $("mapKind").value === "reg", unit = reg ? "%" : "分", show = v => signed2(v, reg) + (reg ? "%" : " 分");
+  const d = {...mapData, molecules: mapData.molecules.map(m => ({...m, shift: m[kind].map(v => v === null ? null : reg ? (m.rt + v - m.registered) / m.registered * 100 : v)}))};
+  $("mapTitle").textContent = "RT一覧：" + (reg ? "登録RTからのずれの割合" : "共通RTからのずれ") + (d.correct ? (kind === "rest" ? "（RT補正後）" : "（RT補正前）") : "");
+  const picks = reg ? [.5, 1, 2, 5, 10] : [.02, .05, .1, .2], had = $("mapScale").value;
+  $("mapScale").innerHTML = '<option value="0">自動' + picks.map(v => `<option value="${v}">±${v} ${unit}`).join(""); $("mapScale").value = picks.includes(+had) ? had : "0";
+  const nf = d.files.length, worst = m => m.shift.reduce((a, v) => v === null ? a : Math.max(a, Math.abs(v)), -1);
+  mapRows = [...d.molecules];
+  if ($("mapSort").value === "rt") mapRows.sort((a, b) => a.rt - b.rt); else if ($("mapSort").value === "shift") mapRows.sort((a, b) => worst(b) - worst(a));
+  const all = d.molecules.flatMap(m => m.shift).filter(v => v !== null).map(Math.abs).sort((a, b) => a - b);
+  // 自動：ごく一部の大きなずれに引っ張られないよう、98%が収まる幅にする
+  const max = +$("mapScale").value || (reg ? Math.max(.1, Math.ceil((all[Math.floor(all.length * .98)] ?? .1) * 10) / 10) : Math.max(.01, Math.ceil((all[Math.floor(all.length * .98)] ?? .01) * 100) / 100));
+  const box = $("mapScroll"), n = mapRows.length, L = 150, R = 8, W = box.clientWidth, ch = $("mapFit").checked ? Math.min(22, box.clientHeight / n) : 16, cw = (W - L - R) / nf;
+  $("mapBody").style.height = Math.max(1, ch * n) + "px"; $("mapHead").style.width = $("mapBody").style.width = W + "px";
+  mapGeo = {L, cw, ch, nf, n};
+  const cut = (g, s, w) => { if (g.measureText(s).width <= w) return s; while (s && g.measureText(s + "…").width > w) s = s.slice(0, -1); return s + "…"; };
+  {
+    const [g] = setup($("mapBody")); g.textBaseline = "middle"; g.font = "11px system-ui"; const every = Math.ceil(12 / ch);
+    mapRows.forEach((m, i) => {
+      m.shift.forEach((v, j) => { g.fillStyle = shiftColor(v, max); g.fillRect(L + j * cw, i * ch, cw + (cw > 6 ? -1 : .4), ch + (ch > 6 ? -1 : .4)); });
+      if (i % every === 0) { g.fillStyle = "#222b36"; g.textAlign = "right"; g.fillText(cut(g, m.name, L - 12), L - 6, i * ch + Math.max(ch, 11) / 2); }
+    });
+  }
+  // 上の帯：サンプルごとの中央値。その下の一覧と同じ色で、サンプル全体のずれを示す
+  const mid = d.files.map((_, j) => median(d.molecules.map(m => m.shift[j]).filter(v => v !== null)));
+  {
+    const [g, , h] = setup($("mapHead")), every = Math.ceil(13 / cw); g.font = "11px system-ui";
+    mid.forEach((v, j) => {
+      g.fillStyle = shiftColor(v, max); g.fillRect(L + j * cw, h - 18, cw + (cw > 6 ? -1 : .4), 13);
+      if (j % every) return;
+      g.save(); g.translate(L + (j + .5) * cw + 4, h - 24); g.rotate(-Math.PI / 2); g.textAlign = "left"; g.fillStyle = "#566273"; g.fillText(cut(g, d.files[j].name, h - 30), 0, 0); g.restore();
+    });
+    g.textAlign = "right"; g.fillStyle = "#222b36"; g.fillText("Sample median", L - 6, h - 8);
+  }
+  {
+    const [g, w] = setup($("mapKey")), x0 = 12, x1 = w - 12; for (let x = x0; x < x1; x++) { g.fillStyle = shiftColor(((x - x0) / (x1 - x0) * 2 - 1) * max, max); g.fillRect(x, 2, 1.5, 11); }
+    g.font = "11px system-ui"; g.fillStyle = "#566273"; g.textAlign = "left"; g.fillText(`−${max} early`, 0, 27); g.textAlign = "center"; g.fillText("0", w / 2, 27); g.textAlign = "right"; g.fillText(`+${max}${reg ? "%" : " min"} late`, w, 27);
+  }
+  const cells = d.molecules.flatMap(m => m.shift.map((v, j) => [v, m, j])).filter(c => c[0] !== null), top = [...cells].sort((a, b) => Math.abs(b[0]) - Math.abs(a[0])).slice(0, 3);
+  const bad = mid.map((v, j) => [v, j]).filter(x => x[0] !== null).sort((a, b) => Math.abs(b[0]) - Math.abs(a[0]))[0];
+  // 分子全体がずれているものは、登録RTの方を直す候補として挙げる
+  const off = mapData.molecules.filter(m => m.shift.some(v => v !== null) && Math.abs(m.rt - m.registered) > d.limit).sort((a, b) => Math.abs(b.rt / b.registered - 1) - Math.abs(a.rt / a.registered - 1));
+  const offText = off.length ? `登録RTの見直し候補（共通RTと${d.limit}分を超える差）：${off.slice(0, 4).map(m => `${m.name}（${signed2((m.rt / m.registered - 1) * 100, true)}%）`).join("、")}${off.length > 4 ? ` など${off.length}分子` : ""}。` : `登録RTと共通RTの差が${d.limit}分を超える分子はありません。`;
+  mapGeo.show = show; mapGeo.shift = Object.fromEntries(d.molecules.map(m => [m.id, m.shift]));
+  $("mapNote").textContent = cells.length ? `ずれの大きい所：${top.map(([v, m, j]) => `${m.name} の ${d.files[j].name}（${show(v)}）`).join("、")}。全体のずれが最も大きいサンプル：${d.files[bad[1]].name}（中央値 ${show(bad[0])}）。${reg ? offText : `±${d.limit} 分を超えた所は ${cells.filter(c => Math.abs(c[0]) > d.limit).length} / ${cells.length}。`}灰色はピークなし ${d.molecules.length * nf - cells.length} 件。マスを押すと波形を開きます。` + (d.correct && d.files.some(f => !f.corrected) ? `目印が足りず補正していないサンプル：${d.files.filter(f => !f.corrected).map(f => f.name).slice(0, 5).join("、")}${d.files.filter(f => !f.corrected).length > 5 ? " など" : ""}。` : "") : "ピークがありません。";
+}
+const mapCell = e => { const r = $("mapBody").getBoundingClientRect(), j = Math.floor((e.clientX - r.left - mapGeo.L) / mapGeo.cw), i = Math.floor((e.clientY - r.top) / mapGeo.ch); return mapRows[i] && j >= 0 && j < mapGeo.nf ? [mapRows[i], j] : null; };
+$("mapBody").onmousemove = e => { const c = mapCell(e); if (!c) return tip(); const v = mapGeo.shift[c[0].id][c[1]]; tip(e, `${c[0].name}（登録RT ${c[0].registered}、共通RT ${c[0].rt.toFixed(2)}）　${mapData.files[c[1]].name}　` + (v === null ? "ピークなし" : `ずれ ${mapGeo.show(v)}`)); };
+$("mapBody").onmouseleave = () => tip();
+$("mapBody").onclick = guard(async e => { const c = mapCell(e); if (!c) return; $("dlgMap").close(); sel = mapData.files[c[1]].id; await openMol(c[0].id, true); $("view").querySelector(".sel")?.scrollIntoView({block: "center"}); });
 
 // ---- 読み込み ----
 async function waitJob(reset) {
@@ -281,6 +493,27 @@ async function waitJob(reset) {
   await loadState();
   if (st.molecules.length) await openMol(molId || st.molecules[0].id, !reset); else render();
 }
+// ---- 作業ファイルの保存と読み込み ----
+$("btnProject").onclick = () => {
+  const d = new Date(), z = n => String(n).padStart(2, "0"), none = !st.files.length;
+  $("projName").value = st.project?.name || `MRM_${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}`;
+  $("projName").disabled = $("projSave").disabled = none; $("projFile").value = ""; $("projNote").textContent = ""; $("dlgProject").showModal();
+};
+$("projClose").onclick = () => $("dlgProject").close();
+$("projSave").onclick = guard(async () => {
+  if ((await api("/api/progress")).running) return $("projNote").textContent = "処理中です。終わってから保存してください";
+  const a = document.createElement("a"); a.href = "/api/project/save?name=" + encodeURIComponent($("projName").value.trim()); a.download = ""; document.body.append(a); a.click(); a.remove();
+  $("dlgProject").close(); toast("ファイルを保存しています。ダウンロード先を確認してください");
+});
+$("projOpen").onclick = async () => {
+  const f = $("projFile").files[0]; $("projNote").textContent = f ? "開いています…" : "開くファイルを選んでください"; if (!f) return;
+  const d = new FormData(); d.append("file", f); $("projOpen").disabled = true;
+  try {
+    const r = await api("/api/project/open", d); $("dlgProject").close(); sel = molId = mol = allX = null; await loadState();
+    if (st.molecules.length) await openMol(st.molecules[0].id); else render();
+    toast(`「${r.name}」を開きました` + (r.version && r.version !== st.version ? `（${r.version} で保存。結果はそのときの計算のままです）` : ""));
+  } catch (x) { $("projNote").textContent = x.message; } finally { $("projOpen").disabled = false; }
+};
 $("btnImport").onclick = () => $("dlgImport").showModal();
 $("doImport").onclick = guard(async e => {
   const fs = $("fMzml").files, l = $("fList").files[0];
@@ -295,10 +528,10 @@ $("doDemo").onclick = guard(async () => { await api("/api/demo", {}); await wait
 // ---- パラメーター ----
 const PARAMS = [["検出", [["rt_window", "探す範囲：登録RT ±分", .05], ["common_tol", "共通RTとみなす幅 ±分", .01], ["min_sn", "最小のS/N比", 1], ["smooth_points", "平滑化の幅（点）", 1], ["edge_fraction", "ピーク端の高さ（頂点比）", .005]]],
   ["ピークが2本あるとき", [["max_peaks", "取るピークの最大数", 1], ["split_depth", "2本に分ける谷の深さ", .05], ["second_ratio", "2本目の最小の高さ（主ピーク比）", .05], ["common_fraction", "2本目が必要なファイル割合", .1]]],
-  ["要確認にする条件", [["flag_sn", "S/N比がこれ未満", 1], ["flag_rt", "共通RTからのずれ（分）", .01], ["flag_shape", "ガウス一致度がこれ未満", .05], ["flag_overlap", "谷の高さがこれを超える", .05]]]];
+  ["要確認にする条件", [["flag_sn", "S/N比がこれ未満", 1], ["flag_rt", "共通RTからのずれ（分）", .01], ["channel_tol", "確認チャネルとのRTのずれ（分）", .01], ["flag_shape", "ガウス一致度がこれ未満", .05], ["flag_overlap", "谷の高さがこれを超える", .05]]]];
 let defs = {};
 $("btnParams").onclick = guard(async () => {
-  if (!mol) return toast("先にファイルを読み込んでください", true);
+  if (!mol) return toast("先にクロマトグラムを読み込むか、ファイルを開いてください", true);
   const r = await api("/api/params?mol=" + molId); defs = r.defaults;
   $("pf").innerHTML = PARAMS.map(([h, ps]) => `<h3>${h}</h3>` + ps.map(([k, l, s]) => `<label>${l}<input type="number" id="p_${k}" step="any" data-s="${s}" min="${r.limits[k][0]}" max="${r.limits[k][1]}" value="${r.values[k]}"></label>`).join("")).join("");
   $("pMol").textContent = `「${mol.name}」だけに適用`; $("dlgParams").showModal();

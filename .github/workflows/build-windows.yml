@@ -41,7 +41,7 @@ jobs:
           $s = Invoke-RestMethod "$u/api/state"
           $rows = ((Invoke-WebRequest "$u/api/export/areas.csv").Content.Trim() -split "`n").Count
           "version $($s.version) / molecules $($s.molecules.Count) / files $($s.files.Count) / csv rows $rows"
-          if ($s.molecules.Count -ne 28 -or $rows -ne 21) { throw "Unexpected result" }
+          if ($s.molecules.Count -ne 29 -or $rows -ne 21) { throw "Unexpected result" }
           if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "The exe did not close" }
           "exit code $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { throw "The exe ended with an error" }

@@ -32,22 +32,24 @@ def shape(t, c, h, s, tau):
     return h * sum(wi * np.exp(-0.5 * ((t - c - ki * tau) / s) ** 2) for wi, ki in zip(w, k))
 
 
-# 操作を試すための例。(名前, 登録RT, 主ピークのRT, もう1本までの間隔, もう1本の高さの比の範囲, もう1本がないファイルの割合)
-EXAMPLES = [("Ex1_shoulder_take_main", 14.0, 14.0, .15, (.3, .6), 0),       # 肩あり。主ピークを取る
-            ("Ex2_shoulder_take_side", 15.15, 15.0, .15, (.3, .6), .2),      # 肩あり。肩を取る。肩のないファイルもある
-            ("Ex3_shoulder_too_close", 16.0, 16.0, .10, (.3, .3), 0),        # 肩が近すぎて見つからない
-            ("Ex4_keep_second_only", 17.0, 17.02, .33, (.4, .6), 0)]         # 2本とも取れる。後ろの1本だけを全ファイルで残す
+# 操作を試すための例。(名前, 登録RT, 主ピークのRT, もう1本までの間隔, もう1本の高さの比の範囲, もう1本がないファイルの割合, 確認チャネルの有無)
+EXAMPLES = [("Ex1_shoulder_take_main", 14.0, 14.0, .15, (.3, .6), 0, False),       # 肩あり。主ピークを取る
+            ("Ex2_shoulder_take_side", 15.15, 15.0, .15, (.3, .6), .2, False),      # 肩あり。肩を取る。肩のないファイルもある
+            ("Ex3_shoulder_too_close", 16.0, 16.0, .10, (.3, .3), 0, False),        # 肩が近すぎて見つからない
+            ("Ex4_switch_to_second", 17.0, 17.02, .33, (.4, .6), 0, False),        # 2本ある。登録RTに近い前の1本が選ばれる。後ろの1本に切り替える
+            ("Ex5_match_sub_channel", 18.05, 18.0, .35, (.4, .6), 0, True)]  # 高いピークはメインだけの妨害。確認チャネルとRTが合う後ろを取る
 
 
 def example_traces(k, seed):
     """k番目のファイルの、例の波形を作る"""
     rng, out = np.random.default_rng([seed, 100, k]), []
-    for _, _, main, gap, ratio, none in EXAMPLES:
+    for _, _, main, gap, ratio, none, sub in EXAMPLES:
         t = np.arange(main - 1, main + 1, 1 / 60)
         c, h = main + rng.normal(0, .015), 3e4 * rng.lognormal(0, .3)
         side = 0 if k % 5 == 4 and none else rng.uniform(*ratio)
         y = shape(t, c, h, .05, 0) + shape(t, c + gap, h * side, .05, 0) + 200
-        out.append((t, np.maximum(y + rng.normal(0, 1, len(t)) * np.sqrt(60 ** 2 + y), 0)))
+        ys = shape(t, c + gap, h * side * .45, .05, 0) + 150 if sub else None
+        out.append((t, *(None if v is None else np.maximum(v + rng.normal(0, 1, len(t)) * np.sqrt(60 ** 2 + v), 0) for v in (y, ys))))
     return out
 
 
@@ -75,8 +77,10 @@ def make_demo(folder, n_files=20, n_mol=24, seed=7):
             w.writerow([m["name"], m["q1"], m["q3"], m["rt"], "" if m["name"] == "IS_1" else "IS_1", "main"])
             for q3, _ in m["subs"]:
                 w.writerow([m["name"], m["q1"], q3, m["rt"], "", "sub"])
-        for i, (name, rt, *_) in enumerate(EXAMPLES):
+        for i, (name, rt, *_, sub) in enumerate(EXAMPLES):
             w.writerow([name, 900 + 10 * i, 500, rt, "IS_1", "main"])
+            if sub:
+                w.writerow([name, 900 + 10 * i, 520, rt, "", "sub"])
     for k in range(n_files):
         drift, chroms = rng.normal(0, .02), []
         for m in mols:
@@ -95,5 +99,6 @@ def make_demo(folder, n_files=20, n_mol=24, seed=7):
                 ys = shape(t, c, h * ratio, m["s"], m["tau"]) + (shape(t, c + .2, h * .6 * ratio, m["s"], m["tau"]) if m["kind"] == "two" else 0)
                 ys += 150 + rng2.normal(0, 1, len(t)) * np.sqrt(50 ** 2 + ys)
                 chroms.append((m["q1"], q3, t, np.maximum(ys, 0)))
-        chroms += [(900 + 10 * i, 500, t, y) for i, (t, y) in enumerate(example_traces(k, seed))]
+        for i, (t, y, ys) in enumerate(example_traces(k, seed)):
+            chroms += [(900 + 10 * i, 500, t, y)] + ([(900 + 10 * i, 520, t, ys)] if ys is not None else [])
         write_mzml(folder / f"Sample_{k + 1:03d}.mzML", chroms)
