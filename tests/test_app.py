@@ -713,3 +713,33 @@ def test_other_sites_cannot_change_data():
     assert c.get("/api/folders", headers={"Host": "evil.example"}).status_code == 403
     assert c.get("/api/state", headers={"Host": "localhost:8000"}).status_code == 200
     assert c.post("/api/demo", headers={"Origin": "https://example.com"}).status_code == 403
+
+def test_one_failed_molecule_does_not_stop_others(tmp_path, monkeypatch):
+    """1分子の計算が失敗しても、残りの分子は最後まで処理し、失敗した分子の名前を知らせる"""
+    make_demo(tmp_path, 3, 4)
+    real = main.pk.process_molecule
+    def broken(traces, rt0, *a, **k):
+        if rt0 == bad: raise IndexError("index 560 is out of bounds")
+        return real(traces, rt0, *a, **k)
+    bad = float((tmp_path / "molecules.csv").read_text(encoding="utf-8-sig").splitlines()[2].split(",")[3])
+    monkeypatch.setattr(main.pk, "process_molecule", broken)
+    assert upload(tmp_path).status_code == 200
+    while c.get("/api/progress").json()["running"]: time.sleep(.05)
+    ms = c.get("/api/state").json()["molecules"]
+    lost = [m["name"] for m in ms if m["rt"] == bad]
+    error = c.get("/api/progress").json()["error"]
+    assert len(lost) == 1 and lost[0] in error and "index 560" in error
+    for m in ms:
+        files = c.get(f"/api/molecule/{m['id']}").json()["files"]
+        assert len(files) == 3 and any(f["peaks"] for f in files) == (m["name"] not in lost)
+    # 1分子だけの操作で失敗したら、その場で知らせる
+    r = c.post("/api/params", json={"values": c.get("/api/params").json()["values"], "mol": next(m["id"] for m in ms if m["name"] in lost)})
+    assert r.status_code == 400 and lost[0] in r.json()["detail"]
+    # RT補正の見積もりも止まらない。直った後にやり直せば、その分子も出る
+    assert c.post("/api/rtcorrect", json={"on": True}).status_code == 200
+    while c.get("/api/progress").json()["running"]: time.sleep(.05)
+    assert lost[0] in c.get("/api/progress").json()["error"]
+    monkeypatch.setattr(main.pk, "process_molecule", real)
+    assert c.post("/api/rtcorrect", json={"on": False}).status_code == 200
+    wait()
+    assert all(any(f["peaks"] for f in c.get(f"/api/molecule/{m['id']}").json()["files"]) for m in ms)

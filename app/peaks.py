@@ -277,6 +277,7 @@ def cut_peak(t, y, p, q, cut, top, name):
     """ピーク q を時間 cut で縦に区切り、時間 top がある側だけを返す。ベースラインは q のものを使う"""
     m = int(np.argmin(np.abs(t - cut)))
     a, b, c = (int(np.argmin(np.abs(t - v))) for v in (q["start"], q["end"], top))
+    m = min(max(m, a), b)          # 区切る時間がピークの外なら、ピークの端で区切る
     a, b, step = (a, m, -1) if top < cut else (m, b, 1)
     if b - a < 2:
         return q
@@ -390,7 +391,13 @@ def split_shoulders(traces, results, slots, rt0, p, lo, hi):
                 continue
             # 一部のファイルだけの肩は妨害とみなし、他のファイルと同じ主ピークの側を取る
             pick = use and (i in same or i not in seen) if common else by_hand and take_shoulder(q["rt"], top, near, lo, hi)
-            part = split_peak(*traces[i], p, q, cut, top, "shoulder" if pick else "main", fixed)
+            if pick and not q["start"] <= top <= q["end"]:
+                # ピークが肩の位置より手前で終わっている。肩の位置に別のピークがあればそれを取り、なければピークなしとする
+                t = traces[i][0]
+                other = [r for r in detect(*traces[i], p, t[0], t[-1]) if abs(r["rt"] - top) <= min(p["common_tol"], abs(r["rt"] - q["rt"]))]
+                part = min(other, key=lambda r: abs(r["rt"] - top), default={**q, "sn": 0.0})
+            else:
+                part = split_peak(*traces[i], p, q, cut, top, "shoulder" if pick else "main", fixed)
             # 分けた結果、取る側がノイズと区別できないほど小さければ、ピークなしとする
             keep = [{**part, "slot": j}] if part["sn"] >= min(3.0, p["min_sn"]) else []
             results[i] = sorted([r for r in results[i] if r["slot"] != j] + keep, key=lambda r: r["slot"])

@@ -1,5 +1,5 @@
 """MRM Reader の本体（FastAPI）"""
-import csv, datetime, io, json, mimetypes, os, pathlib, re, shutil, sqlite3, tempfile, threading, time
+import csv, datetime, io, json, logging, mimetypes, os, pathlib, re, shutil, sqlite3, tempfile, threading, time
 from urllib.parse import urlsplit
 import numpy as np
 from fastapi import FastAPI, File, HTTPException, UploadFile
@@ -31,7 +31,7 @@ async def same_site_only(request, call_next):
 
 
 STATIC = pathlib.Path(__file__).parent / "static"
-job = {"running": False, "text": "", "done": 0, "total": 0, "error": ""}
+job = {"running": False, "text": "", "done": 0, "total": 0, "error": "", "failed": []}
 lock = threading.Lock()          # 書き込みを1つずつ行うための鍵
 MAIN_WORDS = {"main", "quantifier", "quant", "メイン", "定量"}
 MZ_TOL = 0.3                     # Q1/Q3 を同じとみなす幅
@@ -172,6 +172,20 @@ def shifted(traces, files, shift):
     return [(traces[f][0] - shift[f], traces[f][1]) if f in traces else None for f in files]
 
 
+def note_failure(mol, ex):
+    """1分子の計算が失敗したことを記録し、処理の終わりに画面で知らせる。残りの分子の処理は続ける"""
+    logging.exception("計算に失敗: %s", mol["name"])
+    if not job["running"]:
+        # 1分子だけの操作なら、元の結果を残したまま、その場で知らせる
+        raise HTTPException(400, f"「{mol['name']}」の計算に失敗しました：{ex}")
+    if mol["id"] not in job["failed"]:
+        job["failed"].append(mol["id"])
+        n = len(job["failed"])
+        if n == 1:
+            job["first"] = f"{mol['name']}（{ex}）"
+        job["error"] = f"{n}分子の計算に失敗し、ピークなしにしました：{job['first']}" + (f" ほか{n - 1}分子" if n > 1 else "")
+
+
 def measure_shifts(con, mols, files):
     """多くの分子のピークを目印に、サンプルごとのずれを見積もって保存する。広く探してから、幅を狭めてもう一度行う"""
     curves, on = None, rt_curves(con)["on"]
@@ -181,7 +195,10 @@ def measure_shifts(con, mols, files):
         for m in mols:
             p = params_of(con, m)
             shift = {f: align.shift_at(curves, f, m["rt"]) for f in files}
-            slots, res = pk.process_molecule(shifted(load_traces(con, m["id"]), files, shift), m["rt"], {**p, "common_tol": max(tol, p["common_tol"])}, *search_range(m, p))
+            try:
+                slots, res = pk.process_molecule(shifted(load_traces(con, m["id"]), files, shift), m["rt"], {**p, "common_tol": max(tol, p["common_tol"])}, *search_range(m, p))
+            except Exception:
+                slots = []           # 計算できない分子は目印にしない。失敗は、この後の本番の検出で知らせる
             if slots:
                 k = next(i for i, s in enumerate(slots, 1) if s["main"])
                 # 肩や頭打ちのピークは、RTが不正確になりやすいので目印にしない
@@ -197,8 +214,13 @@ def run_molecule(con, mol, files, keep_manual):
     traces = load_traces(con, mol["id"])
     lo, hi = search_range(mol, p)
     shift = load_shifts(con, mol, manual=False)
-    subs = load_sub_peaks(con, mol, p, shift)
-    slots, results = pk.process_molecule(shifted(traces, files, shift), mol["rt"], p, lo, hi, subs=[subs.get(f, []) for f in files] if subs else None)
+    subs = {}
+    try:
+        subs = load_sub_peaks(con, mol, p, shift)
+        slots, results = pk.process_molecule(shifted(traces, files, shift), mol["rt"], p, lo, hi, subs=[subs.get(f, []) for f in files] if subs else None)
+    except Exception as ex:
+        note_failure(mol, ex)
+        slots, results = [], [[] for _ in files]
     results = [moved(ps, shift[f]) for f, ps in zip(files, results)]
     old = {r["file"]: r for r in con.execute("SELECT * FROM results WHERE mol=?", (mol["id"],))}
     # 半分以上のファイルを人が選び直した分子は、共通RTも人が選んだピークから決める
@@ -224,7 +246,7 @@ def run_molecule(con, mol, files, keep_manual):
         con.execute("INSERT OR REPLACE INTO results(mol,file,auto,peaks,flags,status,approved) VALUES(?,?,?,?,'[]','auto',0)",
                     (mol["id"], f, dumps(ps), dumps(ps)))
     # 人が直したずれがあれば、確認チャネルの照合もそのずれでやり直す
-    refresh_flags(con, mol, p, slots, traces.keys(), subs if fixed == shift else None)
+    refresh_flags(con, mol, p, slots, traces.keys(), subs if fixed == shift or not subs else None)
 
 
 def run_all(con, keep_manual=True):
@@ -382,6 +404,7 @@ def import_job(mols, paths, tmp):
             run_all(con)
             con.commit()
     except Exception as ex:
+        logging.exception("処理が止まりました")
         job["error"] = str(ex)
     finally:
         if con:
@@ -393,7 +416,7 @@ def import_job(mols, paths, tmp):
 def start(target, *args):
     if job["running"]:
         raise HTTPException(409, "前の処理が終わるまでお待ちください")
-    job.update(running=True, error="", text="準備中", done=0, total=0)
+    job.update(running=True, error="", failed=[], text="準備中", done=0, total=0)
     threading.Thread(target=target, args=args, daemon=True).start()
     return {"ok": True}
 
@@ -924,6 +947,7 @@ def list_job(changes):
                 job["done"] += 1
             con.commit()
     except Exception as ex:
+        logging.exception("処理が止まりました")
         job["error"] = str(ex)
     finally:
         if con:
@@ -983,6 +1007,7 @@ def correct_one_job(on, mol_id):
             run_molecule(con, mol, files, True)
             con.commit()
     except Exception as ex:
+        logging.exception("処理が止まりました")
         job["error"] = str(ex)
     finally:
         if con:
@@ -1001,6 +1026,7 @@ def correct_job(on):
             run_all(con)
             con.commit()
     except Exception as ex:
+        logging.exception("処理が止まりました")
         job["error"] = str(ex)
     finally:
         if con:
@@ -1307,6 +1333,7 @@ def params_job(values, keep_manual):
             run_all(con, keep_manual)
             con.commit()
     except Exception as ex:
+        logging.exception("処理が止まりました")
         job["error"] = str(ex)
     finally:
         if con:

@@ -181,3 +181,30 @@ def test_neighbour_at_window_edge():
             assert len(e) == 6
             worst += e
     print("範囲の端の隣ピーク 最大のずれ", max(worst, key=abs)); assert np.mean(np.abs(worst) < .05) > .95 and max(np.abs(worst)) < .10
+
+def shoulder_missing(side, own, tau=.02, after=0):
+    """肩のある8ファイルと、ピークが肩の手前で終わる4ファイル。own なら、肩の物質が離れた1本のピークとして出ている。
+    after は、ピークの後の信号の高さ"""
+    t, rng = 5 + side * (np.arange(560) - 280) / 200, np.random.default_rng(3)
+    files = [g(5, 1e5, .05, t) + g(5 + side * .13, 4e4, .05, t) + rng.normal(0, 30, 560) for _ in range(8)]
+    for h in (1e5, 3e4, 1e4, 3e3):
+        # 主ピークは細く、頂点の後ろに短い裾がある。その先は、装置が小さい信号を0にしている
+        y = g(5, h, .02, t) + np.where(side * (t - 5) > 0, .3 * h * np.exp(-np.abs(t - 5) / tau), 0)
+        y = np.where(side * (t - 5) > .1, after * (side * (t - 5) > .22), y + 20 * (side * (t - 5) < 0))
+        files.append(y + (g(5 + side * .15, h, .008, t) if own else 0))
+    if side < 0:
+        t, files = t[::-1], [y[::-1] for y in files]
+    return [(t, y) for y in files]
+
+def test_peak_ending_before_shoulder():
+    """落ちた例：ピークが肩の位置より手前で終わり、共通の肩の位置に何もない。主ピークの面積を肩の値として出してもいけない"""
+    for side in (1, -1):
+        for own, tau, after in ((False, .02, 0), (False, .03, 1000), (True, .02, 0)):
+            traces = shoulder_missing(side, own, tau, after)
+            _, res = process_molecule(traces, 5 + side * .13, P)
+            assert all(r and r[0]["shoulder"] == "shoulder" for r in res[:8])
+            print(side, own, after, [(round(q["rt"], 3), round(q["area"])) for r in res[8:] for q in r])
+            if own:
+                assert all(r and abs(r[0]["rt"] - 5 - side * .15) < .01 and abs(r[0]["area"] / true_area(h, .008) - 1) < .1 for r, h in zip(res[8:], (1e5, 3e4, 1e4, 3e3)))
+            else:
+                assert not any(res[8:])
