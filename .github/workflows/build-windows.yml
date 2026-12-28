@@ -1,0 +1,66 @@
+# Windows用の .exe を作る。GitHubの Actions 画面から手動で実行する
+name: build-windows
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      # 1. Windows上でテストを通す
+      - name: Test
+        run: |
+          python -m pip install -q -r requirements-dev.txt
+          python -m pytest -rP
+
+      # 2. 利用者と同じ手順（build_windows.bat）で .exe を作る。入力待ちで止まらないよう、入力は空にする
+      - name: Build
+        shell: cmd
+        run: build_windows.bat < nul
+
+      # 3. できた .exe を起動し、人工データの読み込みと面積表の出力まで動くか確かめる
+      - name: Run the exe
+        shell: pwsh
+        run: |
+          $env:MRM_DATA = "$env:RUNNER_TEMP\exe_data"
+          $env:MRM_TEST_SECONDS = "40"
+          $p = Start-Process dist\MRMPeakEditor\MRMPeakEditor.exe -ArgumentList "--browser" -PassThru
+          $u = "http://127.0.0.1:48765"
+          foreach ($i in 1..30) { try { $s = Invoke-RestMethod "$u/api/state"; break } catch { Start-Sleep 1 } }
+          if (-not $s) { Get-Content "$env:MRM_DATA\app.log"; throw "The exe did not start" }
+          Invoke-RestMethod "$u/api/demo" -Method Post | Out-Null
+          do { Start-Sleep 1; $j = Invoke-RestMethod "$u/api/progress" } while ($j.running)
+          if ($j.error) { throw $j.error }
+          $s = Invoke-RestMethod "$u/api/state"
+          $rows = ((Invoke-WebRequest "$u/api/export/areas.csv").Content.Trim() -split "`n").Count
+          "version $($s.version) / molecules $($s.molecules.Count) / files $($s.files.Count) / csv rows $rows"
+          if ($s.molecules.Count -ne 28 -or $rows -ne 21) { throw "Unexpected result" }
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "The exe did not close" }
+          "exit code $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "The exe ended with an error" }
+
+      # 4. 参考：専用ウィンドウが開くかを見る（失敗しても止めない）
+      - name: Open the window (information only)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $env:MRM_DATA = "$env:RUNNER_TEMP\window_data"
+          $p = Start-Process dist\MRMPeakEditor\MRMPeakEditor.exe -PassThru
+          Start-Sleep 20
+          $p.Refresh()
+          "still running: $(-not $p.HasExited) / window handle: $($p.MainWindowHandle) / title: $($p.MainWindowTitle)"
+          Get-Content "$env:MRM_DATA\app.log" -Encoding utf8
+          if (-not $p.HasExited) { $p.CloseMainWindow() | Out-Null; if (-not $p.WaitForExit(20000)) { $p.Kill(); "had to be killed" } else { "closed, exit code $($p.ExitCode)" } }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MRMPeakEditor-windows
+          path: dist/MRMPeakEditor
+          if-no-files-found: error
