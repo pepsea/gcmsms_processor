@@ -1,0 +1,9 @@
+services:
+  mrm:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"   # 自分のPCからだけ開ける
+    environment:
+      - TZ=Asia/Tokyo            # 修正履歴の時刻
+    volumes:
+      - ./data:/srv/data        # 結果はPC側の data フォルダに残る

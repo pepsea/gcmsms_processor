@@ -1,0 +1,20 @@
+# 測定データと結果は入れない
+data/*
+!data/.keep
+*.mzML
+*.mzml
+*.db
+*.db-wal
+*.db-shm
+*.raw
+*.wiff
+*.wiff2
+*.wiff.scan
+# 作業用
+.venv/
+build_env/
+build/
+dist/
+__pycache__/
+.pytest_cache/
+.claude/settings.local.json
