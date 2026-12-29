@@ -80,7 +80,9 @@
   <div class="row"><button id="vMol"></button><button id="vAll">全分子に適用</button><button id="vReset"></button><button id="vClose">閉じる（Esc）</button></div></dialog>
 <dialog id="dlgParams"><form method="dialog"><h2>パラメーター</h2><div id="pf"></div>
   <label><input type="checkbox" id="keep" checked> 人が修正・承認した結果は変えない</label>
-  <div class="row"><button id="pMol" value="x">この分子に適用</button><button id="pAll" value="x">全分子に適用</button><button type="button" id="pDef">初期値を入れる</button><button value="cancel">閉じる</button></div></form></dialog>
+  <div class="row"><button id="pMol" value="x">この分子に適用</button><button id="pAll" value="x">全分子に適用</button><button value="cancel">閉じる</button></div>
+  <h3>デフォルト</h3><p class="note" id="pNote"></p>
+  <div class="row"><button type="button" id="pDef">デフォルトの値を入れる</button><button type="button" id="pSave">今の値をデフォルトに保存</button><button type="button" id="pReset">デフォルトをリセット</button></div></form></dialog>
 <dialog id="dlgOrder"><h2>サンプルの順番と種類</h2>
   <p class="note">行をドラッグするか、番号を書き換えると移動します。波形の並び、RT確認のグラフ、CSVの行の順番に使います。</p>
   <div class="row"><button id="oType">種類順</button><button id="oName">名前順</button><button id="oRead">読み込んだ順</button><button id="oRev">逆順</button></div>

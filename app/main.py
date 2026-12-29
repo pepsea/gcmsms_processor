@@ -378,6 +378,10 @@ def import_job(mols, paths, tmp):
             for i, m in enumerate(mols, 1):
                 con.execute("INSERT INTO molecules(id,name,q1,q3,rt,is_name,subs) VALUES(?,?,?,?,?,?,?)", (i, *m[:5], dumps(m[5])))
             set_ranges(con)
+            saved = saved_params()
+            if saved:
+                # 後でデフォルトを変えても、このデータの設定が変わらないよう、データの中に書いておく
+                con.execute("INSERT INTO settings VALUES('params',?)", (dumps(saved),))
             job.update(text="ファイルを読み込み中", done=0, total=len(paths))
             for fid, path in enumerate(paths, 1):
                 error, found = "", 0
@@ -473,7 +477,7 @@ def read_config():
         got = json.loads(config_file().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         got = {}
-    return {"save_folder": "", "cols": 8, "rt_percent": 2, **(got if isinstance(got, dict) else {})}
+    return {"save_folder": "", "cols": 8, "rt_percent": 2, "params": {}, **(got if isinstance(got, dict) else {})}
 
 
 def write_config(**new):
@@ -1315,12 +1319,39 @@ LIMITS = {"rt_window": (.02, 60), "common_tol": (.005, 5), "common_fraction": (0
           "flag_sn": (0, 10000), "flag_rt": (.001, 5), "channel_tol": (.001, 5), "flag_overlap": (0, 1), "flag_shape": (0, 1)}
 
 
+def check_params(values):
+    """範囲外の値があれば知らせる。点数や本数は整数にそろえる"""
+    for k, v in values.items():
+        if k not in LIMITS or not LIMITS[k][0] <= v <= LIMITS[k][1]:
+            raise HTTPException(400, f"値が範囲外です: {k}")
+    return {k: int(v) if k in ("max_peaks", "smooth_points") else v for k, v in values.items()}
+
+
+def saved_params():
+    """このPCに保存したパラメーターのデフォルト。保存していないか、設定ファイルが壊れていれば空"""
+    try:
+        return check_params(read_config()["params"])
+    except (HTTPException, AttributeError, TypeError):
+        return {}
+
+
 @app.get("/api/params")
 def get_params(mol: int | None = None):
     con = db.connect()
     p = params_of(con, get_mol(con, mol)) if mol else common_params(con)
     con.close()
-    return {"values": p, "defaults": pk.DEFAULT_PARAMS, "limits": LIMITS}
+    return {"values": p, "defaults": {**pk.DEFAULT_PARAMS, **saved_params()}, "saved": bool(saved_params()), "limits": LIMITS}
+
+
+class DefaultParams(BaseModel):
+    values: dict[str, float]     # 空なら、最初のデフォルトに戻す
+
+
+@app.post("/api/params/default")
+def set_default_params(b: DefaultParams):
+    """パラメーターのデフォルトを保存する。次に新しく読み込むデータから使い、今のデータは変えない"""
+    write_config(params=check_params(b.values))
+    return {"ok": True}
 
 
 def params_job(values, keep_manual):
@@ -1344,10 +1375,7 @@ def params_job(values, keep_manual):
 @app.post("/api/params")
 def set_params(b: ParamsIn):
     check_idle()
-    for k, v in b.values.items():
-        if k not in LIMITS or not LIMITS[k][0] <= v <= LIMITS[k][1]:
-            raise HTTPException(400, f"値が範囲外です: {k}")
-    values = {k: int(v) if k in ("max_peaks", "smooth_points") else v for k, v in b.values.items()}
+    values = check_params(b.values)
     if b.mol is None:
         return start(params_job, values, b.keep_manual)
     with lock:

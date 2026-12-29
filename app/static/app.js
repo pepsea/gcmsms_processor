@@ -679,14 +679,29 @@ const PARAMS = [["検出", [["rt_window", "探す範囲：登録RT ±分", .05],
 let defs = {};
 $("btnParams").onclick = guard(async () => {
   if (!mol) return toast("先にクロマトグラムを読み込むか、ファイルを開いてください", true);
-  const r = await api("/api/params?mol=" + molId); defs = r.defaults;
+  const r = await api("/api/params?mol=" + molId); showDefs(r);
   $("pf").innerHTML = PARAMS.map(([h, ps]) => `<h3>${h}</h3>` + ps.map(([k, l, s]) => `<label>${l}<input type="number" id="p_${k}" step="any" data-s="${s}" min="${r.limits[k][0]}" max="${r.limits[k][1]}" value="${r.values[k]}"></label>`).join("")).join("");
   $("pMol").textContent = `「${mol.name}」だけに適用`; $("dlgParams").showModal();
 });
 $("pDef").onclick = () => Object.entries(defs).forEach(([k, v]) => $("p_" + k).value = v);
+function showDefs(r) {
+  defs = r.defaults; $("pReset").disabled = !r.saved;
+  $("pNote").textContent = `${r.saved ? "保存したデフォルト" : "最初のデフォルト"}を使っています。次に新しく読み込むデータから使い、今のデータの結果は変わりません。`;
+}
+// 欄の値を集める。範囲外ならブラウザが知らせ、null を返す
+function paramValues() {
+  if (!$("dlgParams").querySelector("form").reportValidity()) return null;
+  const values = {}; for (const [, ps] of PARAMS) for (const [k] of ps) { if ($("p_" + k).value === "") { toast("空欄があります", true); return null; } values[k] = +$("p_" + k).value; }
+  return values;
+}
+const saveDefs = reset => guard(async () => {
+  const values = reset ? {} : paramValues(); if (!values) return;
+  await api("/api/params/default", {values}); showDefs(await api("/api/params")); if (reset) $("pDef").onclick();
+  toast(reset ? "最初のデフォルトに戻しました" : "今の値をデフォルトに保存しました");
+});
+$("pSave").onclick = saveDefs(false); $("pReset").onclick = saveDefs(true);
 const apply = all => guard(async e => {
-  if (!$("dlgParams").querySelector("form").checkValidity()) return;       // 範囲外ならブラウザが知らせる
-  e.preventDefault(); const values = {}; for (const [, ps] of PARAMS) for (const [k] of ps) { if ($("p_" + k).value === "") return toast("空欄があります", true); values[k] = +$("p_" + k).value; }
+  e.preventDefault(); const values = paramValues(); if (!values) return;
   await api("/api/params", {values, mol: all ? null : molId, keep_manual: $("keep").checked}); $("dlgParams").close();
   if (all) await waitJob(false); else { await openMol(molId, true); await loadState(); } toast("検出し直しました");
 });

@@ -556,6 +556,34 @@ def test_columns_are_remembered(tmp_path):
     assert c.post("/api/savefolder", json={"path": ""}).status_code == 200 and c.get("/api/state").json()["cols"] == 20
     assert c.post("/api/cols", json={"cols": 8}).status_code == 200
 
+def test_default_params(tmp_path):
+    """パラメーターのデフォルトをこのPCに保存できる。使うのは新しく読み込むデータだけで、前のデータの設定は変えない"""
+    make_demo(tmp_path, 2, 2)
+    assert upload(tmp_path).status_code == 200; wait()
+    first = c.get("/api/params").json()
+    assert not first["saved"] and first["values"] == first["defaults"]
+    mine = {**first["values"], "min_sn": 8, "smooth_points": 7}
+    assert c.post("/api/params/default", json={"values": mine}).status_code == 200
+    now = c.get("/api/params").json()
+    assert now["saved"] and now["defaults"] == mine and now["values"] == first["values"]      # 今のデータはそのまま
+    for bad in ({**mine, "min_sn": 0}, {"unknown": 1}):
+        assert c.post("/api/params/default", json={"values": bad}).status_code == 400
+    # 列の数などの設定とは、互いに消し合わない
+    assert c.post("/api/cols", json={"cols": 8}).status_code == 200 and c.get("/api/params").json()["defaults"] == mine
+    assert upload(tmp_path).status_code == 200; wait()
+    assert c.get("/api/params").json()["values"] == mine
+    # リセットすると最初の値に戻る。保存した値で読み込んだデータは、その値のまま
+    assert c.post("/api/params/default", json={"values": {}}).status_code == 200
+    now = c.get("/api/params").json()
+    assert not now["saved"] and now["defaults"] == first["defaults"] and now["values"] == mine
+    assert upload(tmp_path).status_code == 200; wait()
+    assert c.get("/api/params").json()["values"] == first["values"]
+    # 設定ファイルが壊れていても、最初の値で動く
+    for broken in ([1], {"min_sn": "x"}, {"min_sn": -1}):
+        main.write_config(params=broken)
+        assert not c.get("/api/params").json()["saved"]
+    main.write_config(params={})
+
 def test_reject_molecules(tmp_path):
     """不採用にした分子は、面積表などから外れる。データは残り、採用に戻せば元どおりになる"""
     make_demo(tmp_path, 3, 4)

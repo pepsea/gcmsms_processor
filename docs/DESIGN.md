@@ -1,6 +1,6 @@
 # 設計図：MRM Reader
 
-対象の版：0.22.1。使い方は [README.md](../README.md)、開発の決まりは [CLAUDE.md](../CLAUDE.md) を参照。
+対象の版：0.23.0。使い方は [README.md](../README.md)、開発の決まりは [CLAUDE.md](../CLAUDE.md) を参照。
 
 ## 1. 目的
 
@@ -175,6 +175,7 @@ erDiagram
 - 全ファイルの再検出は、`edits.after` の中に共通の番号（`batch`）と前の共通RTを入れ、1回でまとめて戻す
 - ピークごとに、計算したアプリの版を残す
 - 保存先フォルダは、データではなくこのPCの設定なので `config.json` に入れる。保存は仮のファイルに書き終えてから名前を変えるので、途中で止まっても前のファイルは壊れない
+- パラメーターのデフォルトも `config.json` に入れる。新しく読み込むときに `settings` の `params` へ写し、その後はデータの中の値を使う
 - `.mrm` は `project.db` の写し。開くときは、表の形、数の列に数だけが入っているか、余計なトリガーがないかを確かめ、違えば開かない
 - 1つの波形ごとに直したRTのずれは `settings` の `rt_manual` に入れ、RT補正の曲線より優先する。自動検出には使わない（いつでも自動の結果に戻せるようにするため）
 - クロマト表示設定は `settings` の `view` に分子の番号ごとに入れ、全分子の設定は番号 0 に入れる。見え方だけに使う
@@ -206,6 +207,7 @@ erDiagram
 | `POST /api/reset` | 1分子の修正を全部、自動検出に戻す |
 | `POST /api/undo` | 直前の修正を戻す |
 | `GET /api/params`、`POST /api/params` | パラメーターの確認と変更 |
+| `POST /api/params/default` | パラメーターのデフォルトを保存する。空の値を送ると、最初のデフォルトに戻る |
 | `GET /api/export/{kind}.csv` | `areas`、`ratios`、`peaks`、`history`、`params`、`molecules` |
 
 他のWebサイトからデータを読み書きされないよう、このPC（localhost）以外の宛先名での要求と、送信元が違う書き込みは断る。単体ソフトと付属のDocker設定では、自分のPCの中からだけ開ける。ログイン機能はないので、ネットワークに公開しない。
